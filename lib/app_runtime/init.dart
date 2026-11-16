@@ -14,12 +14,14 @@ import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/cloud_home/cloud_home_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
+import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
@@ -56,7 +58,10 @@ final _remoteComicLibrarySources = <String, RemoteLibraryEngine>{};
 String _remoteLibraryConfigurationSignature = '';
 
 String _remoteLibrarySignature() => jsonEncode([
-  for (final library in RemoteComicLibraryRegistry.read())
+  for (final library in [
+    ...RemoteComicLibraryRegistry.read(),
+    ...readCloudHomeSources(),
+  ])
     [
       library.id,
       library.sourceKey,
@@ -82,7 +87,9 @@ String _remoteLibrarySignature() => jsonEncode([
 ]);
 
 List<ComicSource> _runtimeRemoteComicSources() {
-  final libraries = RemoteComicLibraryRegistry.read();
+  final homeSources = readCloudHomeSources();
+  final homeKeys = homeSources.map((library) => library.sourceKey).toSet();
+  final libraries = [...RemoteComicLibraryRegistry.read(), ...homeSources];
   final active = <String>{};
   final result = <ComicSource>[];
   for (final library in libraries) {
@@ -91,7 +98,9 @@ List<ComicSource> _runtimeRemoteComicSources() {
     // to reload. The library becomes visible again when its account returns.
     if (account == null || !account.isConfigured) continue;
     active.add(library.sourceKey);
-    final current = _remoteComicLibrarySources[library.sourceKey];
+    final current =
+        RemoteLibraryEngines.find(library.sourceKey) ??
+        _remoteComicLibrarySources[library.sourceKey];
     final source = current != null && current.matches(library, account)
         ? current
         : RemoteLibraryEngine(
@@ -103,7 +112,9 @@ List<ComicSource> _runtimeRemoteComicSources() {
     }
     _remoteComicLibrarySources[library.sourceKey] = source;
     RemoteLibraryEngines.replace(source);
-    result.add(source.create());
+    result.add(
+      source.create(directoryBrowser: homeKeys.contains(library.sourceKey)),
+    );
   }
   for (final key in _remoteComicLibrarySources.keys.toList()) {
     if (!active.contains(key)) {
@@ -231,6 +242,7 @@ Future<void> prepareReadingDataForExit() async {
 Future<void> init({bool deferBackgroundTasks = false}) async {
   StartupTiming.failedStage = null;
   await StartupTiming.measure('App paths', App.init);
+  configureMetadataCoverLoading();
   await Log.startFileSession(
     File('${App.externalStoragePath ?? App.dataPath}/logs.txt'),
   );
@@ -251,7 +263,9 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
   configureComicTypeSourceKeyResolver();
   configureBangumiScopeResolver(
     (sourceKey) =>
-        RemoteComicLibraryRegistry.findBySourceKey(sourceKey)?.id ?? '',
+        RemoteComicLibraryRegistry.findBySourceKey(sourceKey)?.id ??
+        findCloudHomeSource(sourceKey)?.id ??
+        '',
   );
   RemoteLibrarySource.configureMetadataWriteGuard((
     libraryId,
@@ -296,7 +310,9 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
         latestBinding?.subjectId != subject.id) {
       return;
     }
-    final source = _remoteComicLibrarySources[sourceKey];
+    final source =
+        RemoteLibraryEngines.find(sourceKey) ??
+        _remoteComicLibrarySources[sourceKey];
     if (source == null || source.libraryId != scopeId) return;
     await source.writeMetadata(comicId, _metadataFromBangumiSubject(detailed));
   });
@@ -493,7 +509,9 @@ ImageProvider? _resolveComicTileImageProvider(Comic comic) {
   if (comic.cover.trim().isEmpty) return null;
   if (comic is LocalComic) return LocalComicImageProvider(comic);
   if (comic is History) return HistoryImageProvider(comic);
-  if (comic.sourceKey == 'local') {
+  if (comic.sourceKey == 'local' &&
+      !(comic is FavoriteItem &&
+          comic.cover.startsWith('$metadataCoverScheme:'))) {
     final localComic = LocalManager().find(comic.id, ComicType.local);
     return localComic == null ? null : FileImage(localComic.coverFile);
   }

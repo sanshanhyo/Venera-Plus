@@ -498,13 +498,16 @@ class _RemoteLibraryMetadataPipeline {
   ) async {
     await _ensureMetadataWriteCurrent(config, pending);
     final target = _engine._metadataTarget(config, pending.comicId);
-    final memoryKey = jsonEncode([config.cacheKey, pending.comicId]);
-    final cached = await _engine._cache.find(config.cacheKey, pending.comicId);
+    final cachedId = _engine._stableComicPath(config, pending.comicId);
+    final memoryKey = jsonEncode([config.cacheKey, cachedId]);
+    final cached = await _engine._cache.find(config.cacheKey, cachedId);
+    final snapshot =
+        _engine._snapshotCache[memoryKey] ??
+        (cached?.isReady == true
+            ? _RemoteComicSnapshot.fromJson(cached!.snapshot!)
+            : null);
     final archive = _engine._isArchiveId(pending.comicId)
-        ? (_engine._snapshotCache[memoryKey]?.archive ??
-              (cached?.isReady == true
-                  ? _RemoteComicSnapshot.fromJson(cached!.snapshot!).archive
-                  : null))
+        ? snapshot?.archive
         : null;
     await _runMetadataWrite(config, pending.comicId, () async {
       for (var attempt = 0; attempt < _maxMetadataMergeAttempts; attempt++) {
@@ -512,7 +515,13 @@ class _RemoteLibraryMetadataPipeline {
         final entries = List<RemoteLibraryEntry>.from(
           await _engine._readDirectory(config, target.directory, refresh: true),
         );
-        final pageCount = pending.comicId.startsWith(remoteComicWorkPrefix)
+        final isWork =
+            pending.comicId.startsWith(remoteComicWorkPrefix) ||
+            snapshot?.work != null ||
+            (!_engine._isArchiveId(pending.comicId) &&
+                _engine._pdfDirectoryWork(config, pending.comicId, entries) !=
+                    null);
+        final pageCount = isWork
             ? null
             : _engine._isArchiveId(pending.comicId)
             ? archive?.pageCount
@@ -681,6 +690,7 @@ class _RemoteLibraryMetadataPipeline {
     String id,
   ) async {
     if (_engine._state.disposed) return;
+    id = _engine._stableComicPath(config, id);
     final memoryKey = jsonEncode([config.cacheKey, id]);
     final inFlight = _engine._snapshotInFlight[memoryKey];
     if (inFlight != null) {
@@ -863,7 +873,10 @@ class _RemoteLibraryMetadataPipeline {
     String id,
     Future<T> Function() action,
   ) async {
-    final key = jsonEncode([config.cacheKey, id]);
+    final key = jsonEncode([
+      config.cacheKey,
+      _engine._stableComicPath(config, id),
+    ]);
     final previous = _metadataWriteTails[key];
     final done = Completer<void>();
     _metadataWriteTails[key] = done.future;

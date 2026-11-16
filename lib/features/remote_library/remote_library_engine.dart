@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/features/remote_library/remote_library_repository.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/extensions.dart';
@@ -19,6 +20,7 @@ import 'package:venera_plus/network/app_dio.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'remote_archive_comic.dart';
 import 'remote_comic_work.dart';
+import 'remote_pdf_collection.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
 
 part 'remote_library_models.dart';
@@ -32,7 +34,7 @@ const _maxDiscoveryDepth = 8;
 const _maxDiscoveryDirectories = 2000;
 const _maxMetadataMergeAttempts = 3;
 const _maxMetadataRetryAttempts = 4;
-const _defaultScraperVersion = '2';
+const _defaultScraperVersion = '3';
 const _metadataPendingKey = 'webdavMetadataPending';
 const rootChapterId = '__root__';
 const rootChapterTitle = 'Images';
@@ -106,6 +108,57 @@ class RemoteLibraryEngine {
   late final _metadata = _RemoteLibraryMetadataPipeline(this);
   Timer? _autoRefreshTimer;
   Dio? _imageDio;
+  MetadataStore? _metadataStore;
+  bool _directoryBrowser = false;
+
+  void _metadataChanged() {
+    if (!_state.disposed) _notifyContent(immediate: true);
+  }
+
+  String comicIdForPath(String absolutePath) {
+    if (!absolutePath.startsWith('/')) {
+      throw ArgumentError.value(absolutePath, 'absolutePath');
+    }
+    return _stableComicPath(_config, absolutePath);
+  }
+
+  Future<void> prepareDirectoryBrowserEntry(RemoteEntry entry) async {
+    if (_state.disposed) return;
+    final config = _config;
+    final id = comicIdForPath(entry.path);
+    final memoryKey = jsonEncode([config.cacheKey, id]);
+    try {
+      await _snapshotInFlight[memoryKey];
+    } catch (_) {
+      // A failed earlier read must allow a fresh reading attempt.
+    }
+    if (_state.disposed) return;
+    await _withSnapshotLock(id, () async {
+      final cached = await _cache.find(config.cacheKey, id);
+      if (_state.disposed) return;
+      final snapshot =
+          _snapshotCache[memoryKey] ??
+          (cached?.isReady == true
+              ? _RemoteComicSnapshot.fromJson(cached!.snapshot!)
+              : null);
+      if (snapshot == null) return;
+      final archive = snapshot.archive;
+      final validated =
+          entry.eTag?.isNotEmpty == true || entry.modifiedAt != null;
+      if (archive != null &&
+          validated &&
+          entry.size != null &&
+          archive.matches(
+            size: entry.size!,
+            eTag: entry.eTag,
+            modifiedAt: entry.modifiedAt,
+          )) {
+        return;
+      }
+      _snapshotCache.remove(memoryKey);
+      await _cache.invalidateSnapshot(config.cacheKey, id);
+    });
+  }
 
   // 同一账号的目录、元数据和 Range 请求共用一个调度器。
   static final _archiveAccounts =
@@ -394,6 +447,7 @@ class RemoteLibraryEngine {
 
   Future<void> _cancel() async {
     _state.disposed = true;
+    _metadataStore?.removeListener(_metadataChanged);
     _state.syncGeneration++;
     _state.scanToken.cancel('Remote Library closed');
     _state.lifetimeToken.cancel('Remote Library closed');
@@ -430,7 +484,7 @@ class RemoteLibraryEngine {
 
   void initializeAutoRefresh() {
     _autoRefreshTimer?.cancel();
-    if (!library.autoRefresh || _legacy) return;
+    if (!library.autoRefresh || _legacy || _directoryBrowser) return;
     final interval = Duration(
       minutes: library.refreshIntervalMinutes.clamp(5, 24 * 60),
     );
@@ -445,7 +499,7 @@ class RemoteLibraryEngine {
   }
 
   Future<void> _checkForAutomaticSync() async {
-    if (_state.disposed) return;
+    if (_state.disposed || _directoryBrowser) return;
     await (_state.statusReady ??= _loadStatus());
     if (_state.disposed) return;
     final enabled = _legacy
@@ -488,7 +542,9 @@ class RemoteLibraryEngine {
   Future<void> waitForBackgroundTasks() => _metadata.waitForIdle();
 
   Future<Res<bool>> synchronize({bool force = false, bool automatic = false}) =>
-      _scanner.synchronize(force: force, automatic: automatic);
+      _directoryBrowser
+      ? Future.value(const Res(true))
+      : _scanner.synchronize(force: force, automatic: automatic);
 
   Future<Res<List<Comic>>> loadComics(int page) async {
     final config = _config;
@@ -513,16 +569,18 @@ class RemoteLibraryEngine {
       );
       return Res([
         for (final comic in rows)
-          Comic(
-            comic.title,
-            comic.cover,
-            comic.id,
-            null,
-            comic.tags,
-            '',
-            _activeSourceKey,
-            null,
-            null,
+          MetadataStore.applyAppComic(
+            Comic(
+              comic.title,
+              comic.cover,
+              comic.id,
+              null,
+              comic.tags,
+              '',
+              _activeSourceKey,
+              null,
+              null,
+            ),
           ),
       ], subData: maxPage);
     } catch (error) {
@@ -530,7 +588,12 @@ class RemoteLibraryEngine {
     }
   }
 
-  ComicSource create() {
+  ComicSource create({bool directoryBrowser = false}) {
+    _directoryBrowser = directoryBrowser;
+    if (_metadataStore == null) {
+      _metadataStore = MetadataStore.appOrNull;
+      _metadataStore?.addListener(_metadataChanged);
+    }
     initializeAutoRefresh();
     unawaited(_state.statusReady ??= _loadStatus());
     return ComicSource(
@@ -540,21 +603,23 @@ class RemoteLibraryEngine {
       null,
       null,
       null,
-      [
-        ExplorePageData(
-          _legacy ? 'Remote Library' : library.name,
-          ExplorePageType.multiPageComicList,
-          loadComics,
-          null,
-          null,
-          null,
-          changeListenable: contentVersion,
-          statusMessage: () => statusMessage,
-          onRefresh: () async {
-            await synchronize(force: true);
-          },
-        ),
-      ],
+      directoryBrowser
+          ? []
+          : [
+              ExplorePageData(
+                _legacy ? 'Remote Library' : library.name,
+                ExplorePageType.multiPageComicList,
+                loadComics,
+                null,
+                null,
+                null,
+                changeListenable: contentVersion,
+                statusMessage: () => statusMessage,
+                onRefresh: () async {
+                  await synchronize(force: true);
+                },
+              ),
+            ],
       null,
       null,
       loadComicInfo,
@@ -649,41 +714,44 @@ class RemoteLibraryEngine {
           ? null
           : _archiveChapterDisplay(snapshot.archive!);
       return Res(
-        ComicDetails.fromJson({
-          'title': snapshot.title,
-          'subtitle': null,
-          'cover': snapshot.cover,
-          'description': snapshot.description,
-          'tags': snapshot.detailTags,
-          'chapters':
-              snapshot.work?.chapters ??
-              archiveDisplay?.titles ??
-              (snapshot.chapters.length == 1 &&
-                      snapshot.chapters.containsKey(rootChapterId)
-                  ? null
-                  : snapshot.chapters),
-          'chapterGroups': archiveDisplay?.groups,
-          'chapterPageCounts':
-              snapshot.work?.pageCounts ?? snapshot.archive?.chapterPageCounts,
-          'sourceKey': _activeSourceKey,
-          'comicId': id,
-          'externalIds': {
-            if (snapshot.bangumiSubjectId != null)
-              'bangumi': snapshot.bangumiSubjectId.toString(),
-          },
-          'thumbnails': null,
-          'recommend': null,
-          'isFavorite': false,
-          'subId': null,
-          'likesCount': null,
-          'isLiked': null,
-          'commentCount': null,
-          'uploader': null,
-          'uploadTime': null,
-          'updateTime': null,
-          'url': null,
-          'maxPage': snapshot.pageCount,
-        }),
+        MetadataStore.applyAppDetails(
+          ComicDetails.fromJson({
+            'title': snapshot.title,
+            'subtitle': null,
+            'cover': snapshot.cover,
+            'description': snapshot.description,
+            'tags': snapshot.detailTags,
+            'chapters':
+                snapshot.work?.chapters ??
+                archiveDisplay?.titles ??
+                (snapshot.chapters.length == 1 &&
+                        snapshot.chapters.containsKey(rootChapterId)
+                    ? null
+                    : snapshot.chapters),
+            'chapterGroups': archiveDisplay?.groups,
+            'chapterPageCounts':
+                snapshot.work?.pageCounts ??
+                snapshot.archive?.chapterPageCounts,
+            'sourceKey': _activeSourceKey,
+            'comicId': id,
+            'externalIds': {
+              if (snapshot.bangumiSubjectId != null)
+                'bangumi': snapshot.bangumiSubjectId.toString(),
+            },
+            'thumbnails': null,
+            'recommend': null,
+            'isFavorite': false,
+            'subId': null,
+            'likesCount': null,
+            'isLiked': null,
+            'commentCount': null,
+            'uploader': null,
+            'uploadTime': null,
+            'updateTime': null,
+            'url': null,
+            'maxPage': snapshot.pageCount,
+          }),
+        ),
       );
     } catch (e) {
       return Res.error(e.toString());
@@ -729,27 +797,14 @@ class RemoteLibraryEngine {
       return const Res.error('Invalid remote comic library configuration');
     }
     try {
-      if (id.startsWith(remoteComicWorkPrefix)) {
+      if (id.startsWith(remoteComicWorkPrefix) ||
+          ep?.startsWith(remotePdfChapterPrefix) == true ||
+          ep?.startsWith('/') == true) {
         final snapshot = await _loadSnapshot(config, id);
-        final work = snapshot.work!;
-        final volume = work.volume(ep ?? work.volumes.first.id);
-        if (volume == null) {
-          return const Res.error('Comic volume is unavailable');
+        if (snapshot.work != null) {
+          return await _loadWorkPages(config, snapshot, ep);
         }
-        final archive = await _loadWorkVolume(config, snapshot, volume.id);
-        final pages = archive.isPdf
-            ? [
-                for (var page = 1; page <= archive.pdfPageCount!; page++)
-                  'pdf:$page',
-              ]
-            : archive.epubPages ??
-                  archive.chapterImages.values
-                      .expand((pages) => pages)
-                      .toList();
-        if (pages.isEmpty) {
-          return const Res.error('No images found in the comic volume');
-        }
-        return Res([for (final page in pages) work.imageKey(volume, page)]);
+        return const Res.error('Comic volume is unavailable');
       }
       if (_isArchiveId(id)) {
         final snapshot = await _loadSnapshot(config, id);
@@ -779,6 +834,9 @@ class RemoteLibraryEngine {
             _snapshotCache[memoryKey] = snapshot;
           }
         }
+        if (snapshot?.work != null) {
+          return await _loadWorkPages(config, snapshot!, ep);
+        }
         final cachedImages = snapshot?.chapterImages[ep];
         if (cachedImages != null) {
           return Res([
@@ -799,6 +857,9 @@ class RemoteLibraryEngine {
       }
 
       final snapshot = await _loadSnapshot(config, id);
+      if (snapshot.work != null) {
+        return await _loadWorkPages(config, snapshot, ep);
+      }
       final metadataChapter = ep == null ? null : snapshot.metadataChapters[ep];
       if (metadataChapter != null) {
         final files = snapshot.rootImages
@@ -825,6 +886,35 @@ class RemoteLibraryEngine {
     }
   }
 
+  Future<Res<List<String>>> _loadWorkPages(
+    RemoteLibraryConfig config,
+    _RemoteComicSnapshot snapshot,
+    String? episode,
+  ) async {
+    final work = snapshot.work!;
+    final volume = work.volume(episode ?? work.volumes.first.id);
+    if (volume == null) {
+      return const Res.error('Comic volume is unavailable');
+    }
+    final archive = await _loadWorkVolume(
+      config,
+      snapshot,
+      volume.id,
+      forceRefresh: true,
+    );
+    final pages = archive.isPdf
+        ? [
+            for (var page = 1; page <= archive.pdfPageCount!; page++)
+              'pdf:$page',
+          ]
+        : archive.epubPages ??
+              archive.chapterImages.values.expand((pages) => pages).toList();
+    if (pages.isEmpty) {
+      return const Res.error('No images found in the comic volume');
+    }
+    return Res([for (final page in pages) work.imageKey(volume, page)]);
+  }
+
   Future<_RemoteComicSnapshot> _loadSnapshot(
     RemoteLibraryConfig config,
     String id, {
@@ -841,6 +931,7 @@ class RemoteLibraryEngine {
     _RemoteLibrarySyncRun? syncRun,
   }) {
     _ensureActive();
+    id = _stableComicPath(config, id);
     final query = _loadSnapshotQuery(
       config,
       id,
@@ -954,6 +1045,9 @@ class RemoteLibraryEngine {
           ? null
           : _RemoteComicSnapshot.fromJson(existing!.snapshot!);
       var aggregate = work ?? previousSnapshot?.work;
+      if (forceRefresh && work == null && aggregate?.isPdfDirectory == true) {
+        aggregate = null;
+      }
       var workEntries = rootEntries;
       if (aggregate == null && id.startsWith(remoteComicWorkPrefix)) {
         final restored = await _restoreWork(config, id);
@@ -1192,6 +1286,40 @@ class RemoteLibraryEngine {
     );
   }
 
+  RemoteComicWork? _pdfDirectoryWork(
+    RemoteLibraryConfig config,
+    String id,
+    List<RemoteLibraryEntry> entries,
+  ) {
+    final files = pdfCollectionFiles(
+      entries,
+      nameOf: (entry) => entry.name,
+      isDirectory: (entry) => entry.isDirectory,
+    );
+    if (files == null) return null;
+    final directory = config.childDirectoryPath(id);
+    return RemoteComicWork(
+      directory: directory,
+      title: _directoryName(directory),
+      logicalId: _stableComicPath(config, id),
+      volumes: [
+        for (final file in files)
+          RemoteComicVolume(
+            archive: RemoteArchiveComic(
+              path: config.childFilePath(directory, file.name),
+              size: file.size ?? 0,
+              eTag: file.eTag,
+              modifiedAt: file.modifiedAt,
+            ),
+            title: comicFileStem(file.name),
+            logicalId: remotePdfChapterId(
+              config.childFilePath(directory, file.name),
+            ),
+          ),
+      ],
+    );
+  }
+
   Future<_RemoteComicSnapshot> _buildWorkSnapshot(
     RemoteLibraryConfig config,
     RemoteComicWork work, {
@@ -1317,6 +1445,7 @@ class RemoteLibraryEngine {
     _RemoteComicSnapshot snapshot,
     String volumeId, {
     CancelToken? cancelToken,
+    bool forceRefresh = false,
   }) async {
     if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     final work = snapshot.work!;
@@ -1324,7 +1453,7 @@ class RemoteLibraryEngine {
     if (volume == null) {
       throw const FormatException('Comic volume is unavailable');
     }
-    if (volume.archive.isInspected) return volume.archive;
+    if (volume.archive.isInspected && !forceRefresh) return volume.archive;
     final state = _state;
     final key = jsonEncode([config.cacheKey, work.id, volumeId]);
     final pending = state.workVolumeLoads[key];
@@ -1353,6 +1482,7 @@ class RemoteLibraryEngine {
           snapshot,
           volumeId,
           cancelToken: cancelToken,
+          forceRefresh: forceRefresh,
         );
       }
     }
@@ -1360,7 +1490,7 @@ class RemoteLibraryEngine {
     final future = context.run(() async {
       final member = await _buildArchiveSnapshot(
         config,
-        volumeId,
+        volume.archive.path,
         summaryOnly: false,
         scrapeMetadata: false,
         previousArchive: volume.archive,
@@ -1713,6 +1843,17 @@ class RemoteLibraryEngine {
           ),
     );
     if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
+    final pdfWork = _pdfDirectoryWork(config, id, entries);
+    if (pdfWork != null) {
+      return _buildWorkSnapshot(
+        config,
+        pdfWork,
+        previousSnapshot: previousSnapshot,
+        forceMetadataScrape: forceMetadataScrape,
+        rootEntries: entries,
+        syncRun: syncRun,
+      );
+    }
     final rootImages = _imageEntries(
       entries,
     ).where((entry) => !isNamedComicCover(entry.name)).toList();

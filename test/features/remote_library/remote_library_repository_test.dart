@@ -239,7 +239,7 @@ void main() {
       expect(comics['tie']!.title, '标题 tie');
       expect(await repository.count(key, roots: ['/new/', '/old/']), 2);
       expect(await repository.lastSuccessfulSync(key), 600);
-      expect(await repository.hasDirectoryIndex(key), isTrue);
+      expect(await repository.hasDirectoryIndex(key), isFalse);
 
       await repository.clear(key);
       await repository.close();

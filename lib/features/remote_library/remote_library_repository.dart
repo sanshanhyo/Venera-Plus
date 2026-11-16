@@ -9,7 +9,8 @@ import 'package:venera_plus/foundation/sqlite_connection.dart';
 
 part 'remote_library_repository_worker.dart';
 
-const remoteLibrarySnapshotFormatVersion = 10;
+const remoteLibrarySnapshotFormatVersion = 11;
+const remoteLibraryRecognitionVersion = 3;
 
 class RemoteLibraryCachedComic {
   const RemoteLibraryCachedComic({
@@ -202,6 +203,10 @@ class RemoteLibraryRepository {
     comics,
     rootPath,
   ]);
+
+  /// Rebuild details after a direct directory listing observes a changed file.
+  Future<void> invalidateSnapshot(String configKey, String id) =>
+      _request(_RemoteLibraryOperation.invalidateSnapshot, [configKey, id]);
 
   Future<int> lastSuccessfulSync(String configKey) =>
       _request(_RemoteLibraryOperation.lastSuccessfulSync, [configKey]);

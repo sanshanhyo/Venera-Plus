@@ -75,6 +75,8 @@ class RemoteLibrarySource {
   }
 
   static ComicSource create() => _legacyEngine.create();
+  static bool isChapterDirectoryName(String name) =>
+      _RemoteLibraryScanner._looksLikeChapterName(name);
   static Future<Res<bool>> testConnection(RemoteLibraryConfig config) async {
     if (!config.isValid) {
       return const Res.error('Invalid remote comic library configuration');

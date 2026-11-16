@@ -241,7 +241,7 @@ class _RemoteLibraryScanner {
     }
   }
 
-  bool _looksLikeChapterName(String name) {
+  static bool _looksLikeChapterName(String name) {
     final normalized = name.trim().toLowerCase();
     return RegExp(
       r'^(?:'
@@ -306,7 +306,7 @@ class _RemoteLibraryScanner {
       final published = publishedWorks[work.id];
       if (published != null) return published;
       for (final volume in work.volumes) {
-        seenArchives.add(volume.id);
+        seenArchives.add(volume.archive.path);
       }
       final comic = _RemoteDiscoveredDirectory(
         id: work.id,
@@ -354,6 +354,10 @@ class _RemoteLibraryScanner {
       List<RemoteLibraryEntry> entries,
       int depth,
     ) async {
+      final pdfWork = id.isEmpty
+          ? null
+          : _engine._pdfDirectoryWork(config, id, entries);
+      if (pdfWork != null) return publishWork(pdfWork, entries);
       if (_imageEntries(
         entries,
       ).any((entry) => !isNamedComicCover(entry.name))) {
@@ -409,6 +413,10 @@ class _RemoteLibraryScanner {
       List<RemoteLibraryEntry> entries,
       String parent,
     ) async {
+      final pdfWork = parent.isEmpty
+          ? null
+          : _engine._pdfDirectoryWork(config, parent, entries);
+      if (pdfWork != null) return [await publishWork(pdfWork, entries)];
       final files = _engine._archiveFiles(entries);
       if (files.length >= 2 &&
           _hasMetadataFile(entries) &&

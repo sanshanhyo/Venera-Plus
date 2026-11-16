@@ -13,6 +13,7 @@ enum _RemoteLibraryOperation {
   rootFailures,
   upsertSnapshots,
   upsertSummaries,
+  invalidateSnapshot,
   lastSuccessfulSync,
   hasDirectoryIndex,
   setLastSuccessfulSync,
@@ -225,7 +226,8 @@ class _RemoteLibraryDatabase {
       CREATE TABLE IF NOT EXISTS remote_library_state (
         config_key TEXT PRIMARY KEY,
         last_successful_sync INTEGER NOT NULL DEFAULT 0,
-        index_initialized INTEGER NOT NULL DEFAULT 0
+        index_initialized INTEGER NOT NULL DEFAULT 0,
+        recognition_version INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS remote_library_migrations (
         name TEXT PRIMARY KEY
@@ -253,6 +255,15 @@ class _RemoteLibraryDatabase {
       db.execute('''
         ALTER TABLE remote_library_state
           ADD COLUMN index_initialized INTEGER NOT NULL DEFAULT 0;
+      ''');
+    }
+    if (!_columns(
+      'main',
+      'remote_library_state',
+    ).contains('recognition_version')) {
+      db.execute('''
+        ALTER TABLE remote_library_state
+          ADD COLUMN recognition_version INTEGER NOT NULL DEFAULT 0;
       ''');
     }
   }
@@ -340,6 +351,7 @@ class _RemoteLibraryDatabase {
         ).contains('index_initialized');
         db.execute('''
           INSERT INTO remote_library_state
+            (config_key, last_successful_sync, index_initialized)
           SELECT config_key, last_successful_sync,
             ${hasIndexState ? 'index_initialized' : '0'}
           FROM $schema.${prefix}_state WHERE true
@@ -494,6 +506,12 @@ class _RemoteLibraryDatabase {
           rootPath: arguments[2] as String?,
         );
         return null;
+      case _RemoteLibraryOperation.invalidateSnapshot:
+        db.execute(
+          'UPDATE remote_library_comics SET snapshot_json = NULL, snapshot_state_json = NULL WHERE config_key = ? AND id = ?;',
+          [configKey, arguments[1] as String],
+        );
+        return null;
       case _RemoteLibraryOperation.lastSuccessfulSync:
         final rows = db.select(
           'SELECT last_successful_sync FROM remote_library_state WHERE config_key = ?;',
@@ -505,22 +523,23 @@ class _RemoteLibraryDatabase {
             .select(
               '''
           SELECT 1 FROM remote_library_state
-          WHERE config_key = ? AND index_initialized = 1;
+          WHERE config_key = ? AND index_initialized = 1 AND recognition_version = ?;
         ''',
-              [configKey],
+              [configKey, remoteLibraryRecognitionVersion],
             )
             .isNotEmpty;
       case _RemoteLibraryOperation.setLastSuccessfulSync:
         db.execute(
           '''
           INSERT INTO remote_library_state
-            (config_key, last_successful_sync, index_initialized)
-          VALUES (?, ?, 1)
+            (config_key, last_successful_sync, index_initialized, recognition_version)
+          VALUES (?, ?, 1, ?)
           ON CONFLICT(config_key) DO UPDATE SET
             last_successful_sync = excluded.last_successful_sync,
-            index_initialized = 1;
+            index_initialized = 1,
+            recognition_version = excluded.recognition_version;
         ''',
-          [configKey, arguments[1] as int],
+          [configKey, arguments[1] as int, remoteLibraryRecognitionVersion],
         );
         return null;
       case _RemoteLibraryOperation.clear:
@@ -701,11 +720,13 @@ class _RemoteLibraryDatabase {
       db.execute(
         '''
         INSERT INTO remote_library_state
-          (config_key, last_successful_sync, index_initialized)
-        VALUES (?, 0, 1)
-        ON CONFLICT(config_key) DO UPDATE SET index_initialized = 1;
+          (config_key, last_successful_sync, index_initialized, recognition_version)
+        VALUES (?, 0, 1, ?)
+        ON CONFLICT(config_key) DO UPDATE SET
+          index_initialized = 1,
+          recognition_version = excluded.recognition_version;
       ''',
-        [configKey],
+        [configKey, remoteLibraryRecognitionVersion],
       );
     });
   }

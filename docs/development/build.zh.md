@@ -217,6 +217,8 @@ python .github/scripts/release_version.py --check
 
 ## Android 构建
 
+`feat/cloud-home-better-crawler` 和 `feat/integrate-cloud-home-metadata` 分支的直接推送会由 GitHub Actions 自动构建 Android 独立测试版。手动或复用 `build.yml` 时，`build_android_preview` 默认是 `false`，保持主包；显式设为 `true` 才选择独立测试版。该输入只影响 Android；`release_mode: true` 始终使用正式应用标识。普通构建按完整 APK 文件名原样上传 Actions 产物，发布模式继续使用汇总产物。
+
 本地 release 签名文件放置在：
 
 ```text
@@ -244,7 +246,22 @@ Flutter 3.41.4 的 Android Release 构建不要添加 `--no-pub`：该参数还�
 
 构建产物通常位于 `build/app/outputs/apk/release/`。
 
+需要与正式版并行使用的 Android 测试包时，在 GitHub Actions 的 Android 构建环境中设置
+`VENERA_ANDROID_PREVIEW=true`。该开关使用应用标识
+`com.github.veneraworks.veneraplus.preview`，桌面名称为“Venera Plus 测试版”；
+正式版与测试版分别保存应用数据。开关未设置或为 `false` 时仍构建原来的
+`com.github.veneraworks.veneraplus`。两种构建继续使用相同的构建命令、ABI 版本码规则和
+产物路径；下载时需按工作流标注区分测试包。开关只接受 `true` 或 `false`。
+
+不同签名的安装包不能保留数据覆盖更新。测试包使用独立应用标识以便与已安装的正式版并存；
+后续要覆盖更新同一测试包，也需要沿用它首次安装时的签名密钥。
+
 签名文件和密码属于敏感信息，不应提交到仓库。
+
+### EH/JM 元数据验证
+
+`metadata_validation.yml` 的 Android 场景使用合成资料和生成的封面验证界面、SQLite 保存和移除恢复，默认不访问 EH/JM 真实站点。手动或复用 `build.yml` 时，可设置 `metadata_validation: true` 运行此场景；`metadata_capture_screenshots` 默认开启。实际网络连通检查需要手动触发，并明确开启 `metadata_check_connectivity`（直接触发元数据工作流时为 `check_connectivity`）。真实目标从可选的 `metadata_options` 读取；未提供目标时只检查站点连通，不查询漫画条目。自动分支构建与可复用调用默认均不执行真实网络检查。
+
 
 ## 桌面端与 iOS 构建
 

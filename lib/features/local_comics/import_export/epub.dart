@@ -208,7 +208,7 @@ Future<File> createEpubWithLocalComic(
   }
   var chapters = <String, List<String>>{};
   if (comic.chapters == null) {
-    chapters[comic.title] = await LocalManager().getImages(
+    chapters[comic.storedTitle] = await LocalManager().getImages(
       comic.id,
       comic.comicType,
       0,
@@ -224,8 +224,8 @@ Future<File> createEpubWithLocalComic(
   }
   // SAF files own native handles via finalizers. Transfer paths only and
   // acquire fresh handles in the worker isolate.
-  final title = comic.title;
-  final author = comic.subtitle;
+  final title = comic.storedTitle;
+  final author = comic.storedSubtitle;
   final coverPath = comic.coverFile.path;
 
   final cacheDir = App.cachePath;

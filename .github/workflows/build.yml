@@ -2,6 +2,11 @@ name: 构建
 run-name: 构建 ${{ github.ref_name }}
 
 on:
+  push:
+    branches:
+      - 'feat/cloud-home-better-crawler'
+      - 'feat/integrate-cloud-home-metadata'
+      - 'feat/integrate-cloud-home-metadata-upstream'
   workflow_call:
     inputs:
       release_mode:
@@ -12,6 +17,10 @@ on:
         required: false
         type: boolean
         default: true
+      build_android_preview:
+        required: false
+        type: boolean
+        default: false
       build_windows:
         required: false
         type: boolean
@@ -32,6 +41,22 @@ on:
         required: false
         type: boolean
         default: true
+      metadata_validation:
+        required: false
+        type: boolean
+        default: false
+      metadata_capture_screenshots:
+        required: false
+        type: boolean
+        default: true
+      metadata_check_connectivity:
+        required: false
+        type: boolean
+        default: false
+      metadata_options:
+        required: false
+        type: string
+        default: '{}'
     secrets:
       ANDROID_KEYSTORE:
         required: false
@@ -44,6 +69,11 @@ on:
         required: true
         type: boolean
         default: true
+      build_android_preview:
+        description: '构建可独立安装的 Android 测试版'
+        required: false
+        type: boolean
+        default: false
       build_windows:
         description: '构建 Windows'
         required: true
@@ -69,6 +99,26 @@ on:
         required: true
         type: boolean
         default: false
+      metadata_validation:
+        description: '运行 EH/JM 合成数据截图验证'
+        required: false
+        type: boolean
+        default: false
+      metadata_capture_screenshots:
+        description: '元数据检查包含 Android 模拟器截图'
+        required: false
+        type: boolean
+        default: true
+      metadata_check_connectivity:
+        description: '额外运行 EH/JM 真实网络检查（仅手动触发）'
+        required: false
+        type: boolean
+        default: false
+      metadata_options:
+        description: '可选 JSON：eh_gallery_url、jm_reference、jm_base_url、jm_cover_base_url'
+        required: false
+        type: string
+        default: '{}'
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.repository }}-${{ github.ref }}
@@ -78,11 +128,26 @@ permissions:
   contents: read
 
 jobs:
+  Metadata_Validation:
+    name: EH/JM 合成截图与可选网络检查
+    if: ${{ inputs.metadata_validation }}
+    uses: ./.github/workflows/metadata_validation.yml
+    with:
+      capture_screenshots: ${{ inputs.metadata_capture_screenshots }}
+      check_connectivity: ${{ inputs.metadata_check_connectivity && github.event_name == 'workflow_dispatch' }}
+      eh_gallery_url: ${{ fromJSON(inputs.metadata_options || '{}').eh_gallery_url || '' }}
+      jm_reference: ${{ fromJSON(inputs.metadata_options || '{}').jm_reference || '' }}
+      jm_base_url: ${{ fromJSON(inputs.metadata_options || '{}').jm_base_url || 'https://18comic.vip' }}
+      jm_cover_base_url: ${{ fromJSON(inputs.metadata_options || '{}').jm_cover_base_url || 'https://cdn-msp.jmapiproxy1.cc' }}
+
   Build_Android:
-    if: ${{ inputs.build_android }}
+    if: ${{ inputs.build_android || (github.event_name == 'push' && (github.ref == 'refs/heads/feat/cloud-home-better-crawler' || github.ref == 'refs/heads/feat/integrate-cloud-home-metadata' || github.ref == 'refs/heads/feat/integrate-cloud-home-metadata-upstream') && !contains(toJSON(inputs), '"build_android"')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ inputs.release_mode && 360 || 45 }}
     env:
+      # A direct feature push has no inputs. Reusable calls keep their explicit
+      # default false even when the caller itself was triggered by that push.
+      VENERA_ANDROID_PREVIEW: ${{ !inputs.release_mode && (inputs.build_android_preview || (github.event_name == 'push' && (github.ref == 'refs/heads/feat/cloud-home-better-crawler' || github.ref == 'refs/heads/feat/integrate-cloud-home-metadata' || github.ref == 'refs/heads/feat/integrate-cloud-home-metadata-upstream') && !contains(toJSON(inputs), '"build_android_preview"'))) }}
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       CARGO_INCREMENTAL: "0"
