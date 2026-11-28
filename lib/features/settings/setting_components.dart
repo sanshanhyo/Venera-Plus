@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
@@ -60,6 +61,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
       title: Text(widget.title),
       subtitle: widget.subtitle == null ? null : Text(widget.subtitle!),
       trailing: Switch(
+        key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
         value: value,
         onChanged: (value) {
           setState(() {
@@ -207,6 +209,9 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
               onPressed: () {
                 showDialog(
                   context: context,
+                  animationStyle: AnimationPolicy.disabledOf(context)
+                      ? AnimationStyle.noAnimation
+                      : null,
                   builder: (context) {
                     return ContentDialog(
                       title: "Help".tl,
@@ -235,7 +240,10 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
         var size = renderBox.size;
         var rect = offset & size;
         showMenu(
-          elevation: 3,
+          popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
+          elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
           color: context.brightness == Brightness.light
               ? const Color(0xFFF6F6F6)
               : const Color(0xFF1E1E1E),
@@ -339,6 +347,9 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
               onPressed: () {
                 showDialog(
                   context: context,
+                  animationStyle: AnimationPolicy.disabledOf(context)
+                      ? AnimationStyle.noAnimation
+                      : null,
                   builder: (context) {
                     return ContentDialog(
                       title: "Help".tl,

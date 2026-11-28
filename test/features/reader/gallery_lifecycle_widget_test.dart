@@ -21,6 +21,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 
 import '../../support/sqlite.dart';
 
@@ -122,10 +123,14 @@ void main() {
       await directory.delete(recursive: true);
     });
 
-    Future<_ReaderState> openReader(WidgetTester tester) async {
+    Future<_ReaderState> openReader(
+      WidgetTester tester, {
+      List<NavigatorObserver> navigatorObservers = const [],
+    }) async {
       final key = GlobalKey<_ReaderState>();
       await tester.pumpWidget(
         MaterialApp(
+          navigatorObservers: navigatorObservers,
           home: _Reader(key: key, images: images),
         ),
       );
@@ -141,6 +146,97 @@ void main() {
       );
       return reader;
     }
+
+    testWidgets('E-Ink mode forces volume navigation on supported platforms', (
+      tester,
+    ) async {
+      const volumeChannel = EventChannel('venera/volume');
+      tester.binding.defaultBinaryMessenger.setMockMessageHandler(
+        volumeChannel.name,
+        (message) {
+          final call = const StandardMethodCodec().decodeMethodCall(message!);
+          expect(call.method, anyOf('listen', 'cancel'));
+          return Future.value(
+            const StandardMethodCodec().encodeSuccessEnvelope(null),
+          );
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMessageHandler(
+          volumeChannel.name,
+          null,
+        );
+      });
+      VolumePageScope.debugPlatformSupportedOverride = true;
+      addTearDown(() {
+        VolumePageScope.debugPlatformSupportedOverride = null;
+      });
+      final reader = await openReader(
+        tester,
+        navigatorObservers: [VolumeNavigationObserver()],
+      );
+      expect(reader.volumeKeyNavigationEnabled, isFalse);
+
+      appdata.settings['eInkRefreshEnabled'] = true;
+      await tester.pumpAndSettle();
+      if (VolumePageScope.debugSynchronizationPending) {
+        await tester.runAsync(() => Future<void>.value());
+        await tester.pumpAndSettle();
+      }
+
+      expect(reader.volumeKeyNavigationEnabled, isTrue);
+      expect(reader.toNextPage(), isFalse);
+      expect(reader.page, 1);
+
+      reader.onDown();
+      await tester.pumpAndSettle();
+      expect(reader.page, 2);
+      expect(
+        reader.navigationEvents.last.source,
+        ReadingNavigationSource.userForward,
+      );
+      appdata.settings['eInkRefreshEnabled'] = false;
+      await tester.pumpAndSettle();
+      expect(reader.volumeKeyNavigationEnabled, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      if (VolumePageScope.debugSynchronizationPending) {
+        await tester.runAsync(() => Future<void>.value());
+        await tester.pumpAndSettle();
+      }
+      expect(VolumePageScope.debugSynchronizationPending, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('E-Ink mode preserves ordinary navigation off Android', (
+      tester,
+    ) async {
+      VolumePageScope.debugPlatformSupportedOverride = false;
+      addTearDown(() {
+        VolumePageScope.debugPlatformSupportedOverride = null;
+      });
+
+      appdata.settings['eInkRefreshEnabled'] = true;
+      final reader = await openReader(tester);
+
+      expect(reader.volumeKeyNavigationEnabled, isFalse);
+      expect(reader.toNextPage(), isTrue);
+      await tester.pumpAndSettle();
+      expect(reader.page, 2);
+      final gallery = reader.imageViewController as GalleryModeState;
+      final position = gallery.controller.position;
+      final simulation = position.physics.createBallisticSimulation(
+        position,
+        500,
+      );
+      expect(simulation, isNotNull);
+      expect(simulation!.isDone(1 / 240), isTrue);
+      expect(
+        simulation.x(1 / 240),
+        closeTo(position.pixels + position.viewportDimension, 0.1),
+      );
+      expect(tester.takeException(), isNull);
+    });
 
     for (final keyboard in [false, true]) {
       testWidgets(

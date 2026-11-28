@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -56,6 +57,13 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
         initialPage: page,
         initialNavigationSource: ReadingNavigationSource.userSeek,
       ),
+      animationsDisabled: () =>
+          appdata.settings.getReaderSetting(
+            comic.id,
+            comic.sourceKey,
+            'eInkRefreshEnabled',
+          ) ==
+          true,
     );
   }
 

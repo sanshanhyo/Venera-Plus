@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -38,6 +39,7 @@ class ButtonLoadingContent extends StatelessWidget {
         SizedBox.square(
           dimension: 18,
           child: CircularProgressIndicator(
+            value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
             strokeWidth: 2,
             color: DefaultTextStyle.of(context).style.color,
           ),
@@ -72,7 +74,10 @@ class _HoverBoxState extends State<HoverBox> {
       onExit: (_) => setState(() => isHover = false),
       cursor: SystemMouseCursors.click,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 200),
+        ),
         decoration: BoxDecoration(
           color: isHover
               ? Theme.of(context).colorScheme.surfaceContainerLow
@@ -223,6 +228,7 @@ class _ButtonState extends State<Button> {
         style: TextStyle(color: textColor, fontSize: 14),
         child: isLoading
             ? CircularProgressIndicator(
+                value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
                 color: widget.type == ButtonType.filled
                     ? context.colorScheme.inversePrimary
                     : context.colorScheme.primary,
@@ -233,6 +239,17 @@ class _ButtonState extends State<Button> {
     );
     if (width != null || height != null) {
       child = child.toCenter();
+    }
+    Widget buttonContent = SizedBox(
+      width: width,
+      height: height,
+      child: Center(widthFactor: 1, child: child),
+    );
+    if (!AnimationPolicy.disabledOf(context)) {
+      buttonContent = AnimatedSize(
+        duration: const Duration(milliseconds: 160),
+        child: buttonContent,
+      );
     }
     return MouseRegion(
       onEnter: (_) => setState(() => isHover = true),
@@ -249,7 +266,10 @@ class _ButtonState extends State<Button> {
           }
         },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 160),
+          ),
           padding: padding,
           constraints: const BoxConstraints(minWidth: 76, minHeight: 32),
           decoration: BoxDecoration(
@@ -277,14 +297,7 @@ class _ButtonState extends State<Button> {
                   )
                 : null,
           ),
-          child: AnimatedSize(
-            duration: const Duration(milliseconds: 160),
-            child: SizedBox(
-              width: width,
-              height: height,
-              child: Center(widthFactor: 1, child: child),
-            ),
-          ),
+          child: buttonContent,
         ),
       ),
     );
@@ -369,7 +382,8 @@ class _IconButtonState extends State<_IconButton> {
       child: widget.icon,
     );
     if (widget.isLoading) {
-      icon = const CircularProgressIndicator(
+      icon = CircularProgressIndicator(
+        value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
         strokeWidth: 1.5,
       ).paddingAll(2).fixWidth(iconSize).fixHeight(iconSize);
     }

@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:async';
 import 'dart:ui' as ui;
 import 'reader_page.dart';
@@ -193,6 +194,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   late bool _invertColors;
   int? _frameNumber;
   bool _wasSynchronouslyLoaded = false;
+  bool _animationsDisabled = false;
   late DisposableBuildContext<State<ComicImage>> _scrollAwareContext;
   Object? _lastException;
   ImageStreamCompleterHandle? _completerHandle;
@@ -440,6 +442,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   @override
   void didChangeDependencies() {
+    _animationsDisabled = AnimationPolicy.disabledOf(context);
     _updateInvertColors();
     _resolveImage();
 
@@ -580,6 +583,10 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
+    if (_animationsDisabled && _frameNumber != null) {
+      imageInfo.dispose();
+      return;
+    }
     _displaySpan?.finish(
       width: imageInfo.image.width,
       height: imageInfo.image.height,
@@ -832,7 +839,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   width: width,
                   height: height,
                   color: widget.color,
-                  opacity: widget.opacity,
+                  opacity: AnimationPolicy.disabledOf(context)
+                      ? null
+                      : widget.opacity,
                   colorBlendMode: widget.colorBlendMode,
                   fit: widget.fit,
                   alignment: widget.alignment,
@@ -847,7 +856,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   width: width,
                   height: height,
                   color: widget.color,
-                  opacity: widget.opacity,
+                  opacity: AnimationPolicy.disabledOf(context)
+                      ? null
+                      : widget.opacity,
                   colorBlendMode: widget.colorBlendMode,
                   fit: widget.fit,
                   alignment: widget.alignment,
@@ -868,7 +879,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   height: height,
                   scale: _imageInfo?.scale ?? 1.0,
                   color: widget.color,
-                  opacity: widget.opacity,
+                  opacity: AnimationPolicy.disabledOf(context)
+                      ? null
+                      : widget.opacity,
                   colorBlendMode: widget.colorBlendMode,
                   fit: widget.fit,
                   alignment: widget.alignment,
@@ -1039,7 +1052,7 @@ class _SplitWideImage extends StatelessWidget {
         splitInvert: splitInvert,
       ),
     );
-    if (opacity != null) {
+    if (opacity != null && !AnimationPolicy.disabledOf(context)) {
       result = FadeTransition(opacity: opacity!, child: result);
     }
     return SizedBox(width: width, height: height, child: result);
@@ -1196,7 +1209,7 @@ class _SinglePartWideImage extends StatelessWidget {
         filterQuality: filterQuality,
       ),
     );
-    if (opacity != null) {
+    if (opacity != null && !AnimationPolicy.disabledOf(context)) {
       result = FadeTransition(opacity: opacity!, child: result);
     }
     return SizedBox(width: width, height: height, child: result);

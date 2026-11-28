@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -201,7 +202,9 @@ class _FavoritesPageState extends State<FavoritesPage> {
         barrierDismissible: true,
         fullscreenDialog: true,
         opaque: false,
-        barrierColor: Colors.black.toOpacity(0.36),
+        barrierColor: AnimationPolicy.disabledOf(context)
+            ? Colors.transparent
+            : Colors.black.toOpacity(0.36),
         pageBuilder: (context, animation, secondary) {
           return Align(
             alignment: Alignment.centerLeft,

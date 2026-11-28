@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -88,7 +89,10 @@ class _ToastOverlay extends StatelessWidget {
     return Material(
       color: Theme.of(context).colorScheme.inverseSurface,
       borderRadius: BorderRadius.circular(8),
-      elevation: 2,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
+      shadowColor: AnimationPolicy.disabledOf(context)
+          ? Colors.transparent
+          : null,
       textStyle: ts.withColor(Theme.of(context).colorScheme.onInverseSurface),
       child: IconTheme(
         data: IconThemeData(
@@ -228,6 +232,9 @@ class OverlayWidgetState extends State<OverlayWidget> {
 void showDialogMessage(BuildContext context, String title, String message) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(message).paddingHorizontal(16),
@@ -252,6 +259,9 @@ Future<void> showConfirmDialog({
 }) {
   return showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(content).paddingHorizontal(16).paddingVertical(8),
@@ -330,6 +340,18 @@ LoadingDialogController showLoadingDialog(
   var loadingDialogRoute = DialogRoute(
     context: context,
     barrierDismissible: barrierDismissible,
+    barrierColor: AnimationPolicy.disabledOf(context)
+        ? Colors.transparent
+        : Colors.black54,
+    themes: AnimationPolicy.disabledOf(context)
+        ? InheritedTheme.capture(
+            from: context,
+            to: Navigator.of(context, rootNavigator: true).context,
+          )
+        : null,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (BuildContext context) {
       return PopScope(
         canPop: barrierDismissible,
@@ -421,11 +443,13 @@ class ContentDialog extends StatelessWidget {
             : const SizedBox.shrink(),
         Flexible(
           child: SingleChildScrollView(
-            child: AnimatedSize(
-              duration: const Duration(milliseconds: 200),
-              alignment: Alignment.topCenter,
-              child: this.content,
-            ),
+            child: AnimationPolicy.disabledOf(context)
+                ? this.content
+                : AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    alignment: Alignment.topCenter,
+                    child: this.content,
+                  ),
           ),
         ),
         const SizedBox(height: 16),
@@ -461,16 +485,25 @@ class ContentDialog extends StatelessWidget {
     return Dialog(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        side: context.brightness == Brightness.dark
+        side:
+            AnimationPolicy.disabledOf(context) ||
+                context.brightness == Brightness.dark
             ? BorderSide(color: context.colorScheme.outlineVariant)
             : BorderSide.none,
       ),
       insetPadding: context.width < 400
           ? const EdgeInsets.symmetric(horizontal: 4)
           : const EdgeInsets.symmetric(horizontal: 16),
-      elevation: 2,
-      shadowColor: context.colorScheme.shadow,
-      backgroundColor: context.colorScheme.surface,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
+      shadowColor: AnimationPolicy.disabledOf(context)
+          ? Colors.transparent
+          : context.colorScheme.shadow,
+      surfaceTintColor: AnimationPolicy.disabledOf(context)
+          ? Colors.transparent
+          : null,
+      backgroundColor: AnimationPolicy.disabledOf(context)
+          ? context.colorScheme.surface.withValues(alpha: 1)
+          : context.colorScheme.surface,
       child: IntrinsicWidth(
         child: ConstrainedBox(
           constraints: BoxConstraints(
@@ -507,6 +540,9 @@ Future<void> showInputDialog({
 
   return showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) {
       return StatefulBuilder(
         builder: (context, setState) {
@@ -581,6 +617,9 @@ void showInfoDialog({
 }) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) {
       return ContentDialog(
         title: title,

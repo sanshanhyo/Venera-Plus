@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -39,7 +40,10 @@ class Select extends StatelessWidget {
           var offset = renderBox.localToGlobal(Offset.zero);
           var size = renderBox.size;
           showMenu(
-            elevation: 3,
+            popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+                ? AnimationStyle.noAnimation
+                : null,
+            elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
             color: context.brightness == Brightness.light
                 ? const Color(0xFFF6F6F6)
                 : const Color(0xFF1E1E1E),
@@ -137,7 +141,7 @@ class _FilterChipFixedWidthState extends State<FilterChipFixedWidth> {
         onTap: () => widget.onSelected(true),
         borderRadius: const BorderRadius.all(Radius.circular(8)),
         child: AnimatedContainer(
-          duration: fastAnimationDuration,
+          duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
           decoration: BoxDecoration(
             border: Border.all(color: Theme.of(context).colorScheme.outline),
             borderRadius: const BorderRadius.all(Radius.circular(8)),
@@ -167,7 +171,10 @@ class _FilterChipFixedWidthState extends State<FilterChipFixedWidth> {
       child: Stack(
         children: [
           AnimatedPositioned(
-            duration: fastAnimationDuration,
+            duration: AnimationPolicy.durationOf(
+              context,
+              fastAnimationDuration,
+            ),
             left: selected ? (iconSize + gap) : (iconSize + gap) / 2,
             child: widget.label,
           ),
@@ -247,6 +254,12 @@ class _AnimatedCheckIconState extends State<AnimatedCheckIcon>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) controller.value = 1;
+  }
+
+  @override
   void dispose() {
     controller.dispose();
     super.dispose();
@@ -275,7 +288,7 @@ class OptionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: fastAnimationDuration,
+      duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
       decoration: BoxDecoration(
         color: isSelected
             ? context.colorScheme.secondaryContainer

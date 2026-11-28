@@ -298,6 +298,13 @@ abstract mixin class ComicPageActions {
             tags: comic.plainTags,
             updateSnapshot: updateSnapshot,
           ),
+          animationsDisabled: () =>
+              appdata.settings.getReaderSetting(
+                comic.id,
+                comic.comicType.sourceKey,
+                'eInkRefreshEnabled',
+              ) ==
+              true,
         )
         .then((selected) {
           if (!context.mounted) return;

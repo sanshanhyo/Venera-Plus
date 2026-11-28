@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -34,6 +35,25 @@ class ReaderWithLoading extends StatefulWidget {
 
 class _ReaderWithLoadingState
     extends LoadingState<ReaderWithLoading, ReaderProps> {
+  @override
+  Widget buildLoading() => Center(
+    child: SizedBox.square(
+      dimension: 32,
+      child: CircularProgressIndicator(
+        strokeWidth: 2,
+        value:
+            appdata.settings.getReaderSetting(
+                  widget.id,
+                  widget.sourceKey,
+                  'eInkRefreshEnabled',
+                ) ==
+                true
+            ? 0.5
+            : null,
+      ),
+    ),
+  );
+
   @override
   Widget buildContent(BuildContext context, ReaderProps data) {
     final hasExplicitTarget =

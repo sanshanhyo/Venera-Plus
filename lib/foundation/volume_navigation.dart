@@ -29,6 +29,10 @@ class VolumePageScope extends StatefulWidget {
   @visibleForTesting
   static bool? debugPlatformSupportedOverride;
 
+  /// Whether native volume-key navigation is available on this platform.
+  static bool get platformSupported =>
+      debugPlatformSupportedOverride ?? (!kIsWeb && Platform.isAndroid);
+
   /// Whether the broker is reconciling a native subscription.
   ///
   /// EventChannel cancellation may return a completed future from the root
@@ -146,9 +150,7 @@ class _VolumeNavigation with WidgetsBindingObserver {
   bool _scheduled = false;
   AppLifecycleState? _lifecycle;
 
-  bool get _supported =>
-      VolumePageScope.debugPlatformSupportedOverride ??
-      (!kIsWeb && Platform.isAndroid);
+  bool get _supported => VolumePageScope.platformSupported;
 
   bool get _editing {
     final context = FocusManager.instance.primaryFocus?.context;

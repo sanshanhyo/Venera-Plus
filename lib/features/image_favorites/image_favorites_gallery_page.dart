@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
@@ -102,6 +103,13 @@ class _ImageFavoritesGalleryPageState extends State<ImageFavoritesGalleryPage> {
         initialPage: image.page,
         initialNavigationSource: ReadingNavigationSource.userSeek,
       ),
+      animationsDisabled: () =>
+          appdata.settings.getReaderSetting(
+            image.id,
+            image.sourceKey,
+            'eInkRefreshEnabled',
+          ) ==
+          true,
     );
   }
 

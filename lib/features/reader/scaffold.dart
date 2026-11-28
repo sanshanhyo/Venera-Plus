@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:async';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:venera_plus/components/button.dart';
@@ -208,13 +209,19 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           ),
         if (!_isOnChapterCommentsPage) buildStatusInfo(),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           right: 16,
           bottom: showFloatingButtonValue == 0 ? -58 : 36,
           child: buildEpChangeButton(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           top: _isOpen ? 0 : -(kTopBarHeight + context.padding.top),
           left: 0,
           right: 0,
@@ -226,7 +233,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           ),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           bottom: _isOpen
               ? 0
               : -(kBottomBarHeight + MediaQuery.of(context).padding.bottom),
@@ -251,13 +261,19 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 child: IgnorePointer(
                   ignoring: !brightnessBarVisible,
                   child: AnimatedSlide(
-                    duration: const Duration(milliseconds: 180),
+                    duration: AnimationPolicy.durationOf(
+                      context,
+                      const Duration(milliseconds: 180),
+                    ),
                     curve: Curves.easeOut,
                     offset: brightnessBarVisible
                         ? Offset.zero
                         : const Offset(-1.5, 0),
                     child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 180),
+                      duration: AnimationPolicy.durationOf(
+                        context,
+                        const Duration(milliseconds: 180),
+                      ),
                       opacity: brightnessBarVisible ? 1 : 0,
                       child: buildBrightnessBar(),
                     ),
@@ -505,27 +521,28 @@ class ReaderScaffoldState extends State<ReaderScaffold>
             onPressed: cycleReaderOrientation,
           ),
         ),
-      Tooltip(
-        message: switch (context.reader.autoReading.status) {
-          AutoReadingStatus.waiting =>
-            'Automatic reading is waiting for content'.tl,
-          AutoReadingStatus.paused => 'Automatic reading is paused'.tl,
-          _ => 'Start or stop automatic reading'.tl,
-        },
-        child: IconButton(
-          icon: context.reader.autoReading.isActive
-              ? const Icon(Icons.pause_circle_outline)
-              : const Icon(Icons.play_circle_outline),
-          color: context.reader.autoReading.isActive
-              ? context.colorScheme.primary
-              : null,
-          onPressed: () {
-            context.reader.autoReading.toggle();
-            if (context.reader.autoReading.isActive && isOpen) openOrClose();
-            update();
+      if (!context.reader.volumeKeysOnly)
+        Tooltip(
+          message: switch (context.reader.autoReading.status) {
+            AutoReadingStatus.waiting =>
+              'Automatic reading is waiting for content'.tl,
+            AutoReadingStatus.paused => 'Automatic reading is paused'.tl,
+            _ => 'Start or stop automatic reading'.tl,
           },
+          child: IconButton(
+            icon: context.reader.autoReading.isActive
+                ? const Icon(Icons.pause_circle_outline)
+                : const Icon(Icons.play_circle_outline),
+            color: context.reader.autoReading.isActive
+                ? context.colorScheme.primary
+                : null,
+            onPressed: () {
+              context.reader.autoReading.toggle();
+              if (context.reader.autoReading.isActive && isOpen) openOrClose();
+              update();
+            },
+          ),
         ),
-      ),
       Tooltip(
         message: "Chapters".tl,
         child: IconButton(
@@ -829,16 +846,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
               ),
             );
           }
-          if (key == "enableTurnPageByVolumeKey") {
-            if (appdata.settings.getReaderSetting(
-              context.reader.cid,
-              context.reader.type.sourceKey,
-              key,
-            )) {
-              context.reader.handleVolumeEvent();
-            } else {
-              context.reader.stopVolumeEvent();
-            }
+          if (key == "enableTurnPageByVolumeKey" ||
+              key == "eInkRefreshEnabled") {
+            context.reader.syncEInkMode();
+            update();
           }
           if (key.startsWith('eInkRefresh')) {
             resetEInkRefreshCounter();

@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -99,7 +100,7 @@ class _AnimatedTapRegionState extends State<AnimatedTapRegion> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedPhysicalModel(
-          duration: fastAnimationDuration,
+          duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
           elevation: isHovered ? 3 : 1,
           color: context.colorScheme.surface,
           shadowColor: context.colorScheme.shadow,

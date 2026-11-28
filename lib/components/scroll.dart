@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -574,6 +575,13 @@ class _SmoothScrollProviderState extends State<SmoothScrollProvider> {
   @override
   Widget build(BuildContext context) {
     final scrollController = _scrollController;
+    if (AnimationPolicy.disabledOf(context)) {
+      return widget.builder(
+        context,
+        scrollController,
+        const _InstantScrollPhysics(),
+      );
+    }
     if (App.isMacOS) {
       return widget.builder(
         context,
@@ -858,7 +866,10 @@ class _AppScrollBarState extends State<AppScrollBar> {
               right: 0,
               child: AnimatedOpacity(
                 opacity: _isVisible ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 200),
+                duration: AnimationPolicy.durationOf(
+                  context,
+                  const Duration(milliseconds: 200),
+                ),
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   onEnter: (_) => _showScrollbar(),
@@ -930,4 +941,19 @@ class _ScrollIndicatorPainter extends CustomPainter {
         oldDelegate.backgroundColor != backgroundColor ||
         oldDelegate.shadowColor != shadowColor;
   }
+}
+
+/// Reader menus can be dragged without an inertial or overscroll animation.
+class _InstantScrollPhysics extends ClampingScrollPhysics {
+  const _InstantScrollPhysics({super.parent});
+
+  @override
+  _InstantScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _InstantScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) => null;
 }

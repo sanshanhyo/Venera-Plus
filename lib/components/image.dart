@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -85,6 +86,7 @@ class _AnimatedImageState extends State<AnimatedImage>
   late bool _invertColors;
   int? _frameNumber;
   bool _wasSynchronouslyLoaded = false;
+  bool _animationsDisabled = false;
   late DisposableBuildContext<State<AnimatedImage>> _scrollAwareContext;
   Object? _lastException;
   ImageStreamCompleterHandle? _completerHandle;
@@ -113,6 +115,7 @@ class _AnimatedImageState extends State<AnimatedImage>
 
   @override
   void didChangeDependencies() {
+    _animationsDisabled = AnimationPolicy.disabledOf(context);
     _updateInvertColors();
     _resolveImage();
 
@@ -190,6 +193,10 @@ class _AnimatedImageState extends State<AnimatedImage>
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
+    if (_animationsDisabled && _frameNumber != null) {
+      imageInfo.dispose();
+      return;
+    }
     setState(() {
       _replaceImage(info: imageInfo);
       _loadingProgress = null;
@@ -301,7 +308,7 @@ class _AnimatedImageState extends State<AnimatedImage>
           debugImageLabel: _imageInfo?.debugLabel,
           scale: _imageInfo?.scale ?? 1.0,
           color: widget.color,
-          opacity: widget.opacity,
+          opacity: AnimationPolicy.disabledOf(context) ? null : widget.opacity,
           colorBlendMode: widget.colorBlendMode,
           fit: BoxFit.cover,
           alignment: widget.alignment,
@@ -329,8 +336,14 @@ class _AnimatedImageState extends State<AnimatedImage>
     }
 
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 200),
-      reverseDuration: const Duration(milliseconds: 200),
+      duration: AnimationPolicy.durationOf(
+        context,
+        const Duration(milliseconds: 200),
+      ),
+      reverseDuration: AnimationPolicy.durationOf(
+        context,
+        const Duration(milliseconds: 200),
+      ),
       child: result,
     );
   }

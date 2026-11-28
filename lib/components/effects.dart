@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -20,14 +21,16 @@ class BlurEffect extends StatelessWidget {
   Widget build(BuildContext context) {
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(
-          sigmaX: blur,
-          sigmaY: blur,
-          tileMode: ui.TileMode.mirror,
-        ),
-        child: child,
-      ),
+      child: AnimationPolicy.disabledOf(context)
+          ? child
+          : BackdropFilter(
+              filter: ui.ImageFilter.blur(
+                sigmaX: blur,
+                sigmaY: blur,
+                tileMode: ui.TileMode.mirror,
+              ),
+              child: child,
+            ),
     );
   }
 }

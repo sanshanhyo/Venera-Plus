@@ -25,6 +25,7 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 
 const _comicKey = ValueKey('comic-content');
 
@@ -51,6 +52,7 @@ void main() {
     'enableTapToTurnPages': true,
     'enableDoubleTapToZoom': false,
     'reverseTapToTurnPages': false,
+    'eInkRefreshEnabled': false,
   };
 
   setUp(() {
@@ -151,6 +153,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(reader.previousSources, [ReadingNavigationSource.userBackward]);
     expect(reader.nextSources, [ReadingNavigationSource.userForward]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('E-Ink mode ignores page-turn edge taps on Android', (
+    tester,
+  ) async {
+    VolumePageScope.debugPlatformSupportedOverride = true;
+    addTearDown(() {
+      VolumePageScope.debugPlatformSupportedOverride = null;
+    });
+    appdata.settings['oneHandedMode'] = true;
+    appdata.settings['reverseTapToTurnPages'] = true;
+    final reader = await openReader(tester, ReaderMode.galleryLeftToRight);
+
+    appdata.settings['eInkRefreshEnabled'] = true;
+    await tester.pumpAndSettle();
+    expect(reader.volumeKeysOnly, isTrue);
+
+    final bounds = tester.getRect(find.byKey(_comicKey));
+    await tester.tapAt(bounds.centerLeft + const Offset(10, 0));
+    await tester.pumpAndSettle();
+    expect(reader.nextSources, isEmpty);
+    expect(reader.previousSources, isEmpty);
     expect(tester.takeException(), isNull);
   });
 

@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
@@ -24,8 +25,9 @@ class ReaderChaptersView extends StatefulWidget {
 }
 
 class ReaderChaptersViewState extends State<ReaderChaptersView>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabs;
+    with TickerProviderStateMixin {
+  late TabController _tabs;
+  bool _animationsDisabled = false;
   final _scrollControllers = <(String, ChapterListOrder), ScrollController>{};
   late List<ImageFavorite> _bookmarks;
   String? _selectedGroup;
@@ -54,6 +56,21 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
     _readBookmarks();
     ImageFavoriteManager().addListener(_onBookmarksChanged);
     LocalManager().addListener(_onLocalChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled = AnimationPolicy.disabledOf(context);
+    if (_animationsDisabled == disabled) return;
+    _animationsDisabled = disabled;
+    _tabs.dispose();
+    _tabs = TabController(
+      length: 2,
+      initialIndex: _activeTab,
+      vsync: this,
+      animationDuration: disabled ? Duration.zero : kTabScrollDuration,
+    )..addListener(_onTabChanged);
   }
 
   @override
@@ -160,6 +177,9 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
       ),
       body: TabBarView(
         controller: _tabs,
+        physics: _animationsDisabled
+            ? const NeverScrollableScrollPhysics()
+            : null,
         children: [
           ListenableBuilder(
             listenable: appdata.settings,
@@ -168,16 +188,22 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
           _buildBookmarks(),
         ],
       ),
+      floatingActionButtonAnimator: _animationsDisabled
+          ? FloatingActionButtonAnimator.noAnimation
+          : null,
       floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
       floatingActionButton: canDownload && _activeTab == 0
           ? FloatingActionButton(
               tooltip: 'Download'.tl,
               onPressed: _openingDownload ? null : _download,
               child: _openingDownload
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 24,
                       height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+                        strokeWidth: 2,
+                      ),
                     )
                   : const Icon(Icons.download),
             )

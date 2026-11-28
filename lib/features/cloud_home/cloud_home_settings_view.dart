@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/settings/content_sources_page.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -23,6 +24,9 @@ Future<bool?> showCloudHomeSettings(
   CloudHomeController? controller,
 }) => showDialog<bool>(
   context: context,
+  animationStyle: AnimationPolicy.disabledOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   builder: (_) => _CloudHomeSettings(controller: controller),
 );
 
@@ -112,6 +116,9 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
   Future<void> _chooseDirectory(RemoteLibrary library) async {
     final selected = await showDialog<_HomeDirectorySelection>(
       context: context,
+      animationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (_) => _LibraryDirectoryPicker(
         controller: _controller,
         library: library,
@@ -162,6 +169,12 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
                       key: const Key('cloud-home-library'),
                       initialValue: library?.id,
                       isExpanded: true,
+                      elevation: AnimationPolicy.disabledOf(context) ? 0 : 8,
+                      dropdownColor: AnimationPolicy.disabledOf(context)
+                          ? Theme.of(
+                              context,
+                            ).colorScheme.surface.withValues(alpha: 1)
+                          : null,
                       decoration: InputDecoration(
                         labelText: 'Comic Library'.tl,
                       ),

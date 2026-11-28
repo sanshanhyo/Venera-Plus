@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -10,6 +11,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 class ReaderSettings extends StatefulWidget {
@@ -29,8 +31,54 @@ class ReaderSettings extends StatefulWidget {
 }
 
 class _ReaderSettingsState extends State<ReaderSettings> {
+  final _scrollController = ScrollController();
+
+  bool get _eInkModeEnabled {
+    final comicId = widget.comicId;
+    final sourceKey = widget.comicSource;
+    return (comicId != null && sourceKey != null
+            ? appdata.settings.getReaderSetting(
+                comicId,
+                sourceKey,
+                'eInkRefreshEnabled',
+              )
+            : appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled')) ==
+        true;
+  }
+
+  void _scrollByViewport(bool forward) {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    if (!position.hasViewportDimension || !position.hasContentDimensions) {
+      return;
+    }
+    final distance = position.viewportDimension * 0.9;
+    final target = (position.pixels + (forward ? distance : -distance)).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    _scrollController.jumpTo(target);
+  }
+
   @override
-  Widget build(BuildContext context) {
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimationPolicy(
+    listenable: appdata.settings,
+    animationsDisabled: () =>
+        _eInkModeEnabled ||
+        appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') == true,
+    child: ListenableBuilder(
+      listenable: appdata.settings,
+      builder: (context, _) => _buildSettings(context),
+    ),
+  );
+
+  Widget _buildSettings(BuildContext context) {
     final comicId = widget.comicId;
     final sourceKey = widget.comicSource;
     final key = "$comicId@$sourceKey";
@@ -62,7 +110,11 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         effectiveReaderMode == 'waterfallTopToBottom' ||
         effectiveReaderMode == 'continuousTopToBottom';
 
-    return SmoothCustomScrollView(
+    final volumeKeysOnly =
+        _eInkModeEnabled && VolumePageScope.platformSupported;
+    final settings = SmoothCustomScrollView(
+      controller: _scrollController,
+      physics: volumeKeysOnly ? const NeverScrollableScrollPhysics() : null,
       slivers: [
         SliverAppbar(title: Text("Reading".tl)),
         if (comicId != null && sourceKey != null)
@@ -73,6 +125,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 icon: Icons.devices_outlined,
               ),
               SwitchListTile(
+                key: AnimationPolicy.disabledOf(context)
+                    ? ValueKey(isEnabledSpecificSettings)
+                    : null,
                 title: Text("Enable comic specific settings".tl),
                 value: isEnabledSpecificSettings,
                 onChanged: (b) {
@@ -109,6 +164,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 icon: Icons.devices_outlined,
               ),
               SwitchListTile(
+                key: AnimationPolicy.disabledOf(context)
+                    ? ValueKey(useDeviceSpecificSettings)
+                    : null,
                 title: Text("Enable device specific settings".tl),
                 value: useDeviceSpecificSettings,
                 onChanged: (b) {
@@ -491,7 +549,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SwitchSetting(
           title: "E-Ink display refresh".tl,
           subtitle:
-              "Flash the screen after page changes to reduce ghosting on E-Ink displays. Only applies to Gallery modes."
+              "Disable reader animations. Use volume keys to turn or scroll pages on Android, and touch, mouse or keyboard controls on other platforms. Screen refresh flashes apply to Gallery modes."
                   .tl,
           settingKey: "eInkRefreshEnabled",
           onChanged: () {
@@ -625,6 +683,12 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           actionTitle: "Edit".tl,
         ).toSliver(),
       ],
+    );
+    return VolumePageScope(
+      enabled: volumeKeysOnly,
+      onPrevious: () => _scrollByViewport(false),
+      onNext: () => _scrollByViewport(true),
+      child: settings,
     );
   }
 }

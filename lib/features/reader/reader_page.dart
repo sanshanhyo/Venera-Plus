@@ -4,6 +4,7 @@ import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/components/loading.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/features/reader/auto_reading.dart';
@@ -169,6 +170,7 @@ class ReaderState extends State<Reader>
     final generation = _diagnosticGeneration;
     final start = await showDialog<bool>(
       context: context,
+      animationStyle: eInkModeEnabled ? AnimationStyle.noAnimation : null,
       builder: (_) => ReaderDiagnosticsDialog(diagnostics: diagnostics),
     );
     if (start != true ||
@@ -204,6 +206,41 @@ class ReaderState extends State<Reader>
 
   dynamic readerSetting(String key) =>
       appdata.settings.getReaderSetting(cid, type.sourceKey, key);
+  bool get eInkModeEnabled => readerSetting('eInkRefreshEnabled') == true;
+
+  bool get volumeKeysOnly =>
+      eInkModeEnabled && VolumePageScope.platformSupported;
+
+  @override
+  bool get ordinaryNavigationAllowed =>
+      !volumeKeysOnly || isHandlingVolumeNavigation;
+
+  void syncEInkMode() {
+    syncVolumeKeyNavigation();
+    if (volumeKeysOnly) autoReading.stop();
+  }
+
+  void syncVolumeKeyNavigation() {
+    volumeKeyNavigationEnabled =
+        volumeKeysOnly || readerSetting('enableTurnPageByVolumeKey') == true;
+  }
+
+  late bool _previousEInkModeEnabled;
+  late bool _previousVolumeKeySetting;
+
+  void _onReaderNavigationSettingsChanged() {
+    final inkEnabled = eInkModeEnabled;
+    final volumeEnabled = readerSetting('enableTurnPageByVolumeKey') == true;
+    if (inkEnabled == _previousEInkModeEnabled &&
+        volumeEnabled == _previousVolumeKeySetting) {
+      return;
+    }
+    _previousEInkModeEnabled = inkEnabled;
+    _previousVolumeKeySetting = volumeEnabled;
+    syncEInkMode();
+    if (mounted) update();
+  }
+
   @override
   void update() {
     _syncScreenAwake();
@@ -363,6 +400,7 @@ class ReaderState extends State<Reader>
         if (controller is! AutoReadingViewport) return false;
         final viewport = controller as AutoReadingViewport;
         return mounted &&
+            !volumeKeysOnly &&
             _readerContentReady &&
             !isLoading &&
             !isPageAnimating &&
@@ -426,13 +464,11 @@ class ReaderState extends State<Reader>
     )) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
     }
-    if (appdata.settings.getReaderSetting(
-      cid,
-      type.sourceKey,
-      'enableTurnPageByVolumeKey',
-    )) {
-      handleVolumeEvent();
-    }
+    syncVolumeKeyNavigation();
+    _previousEInkModeEnabled = eInkModeEnabled;
+    _previousVolumeKeySetting =
+        readerSetting('enableTurnPageByVolumeKey') == true;
+    appdata.settings.addListener(_onReaderNavigationSettingsChanged);
     setImageCacheSize();
     Future.delayed(const Duration(milliseconds: 200), () {
       LocalFavoritesManager().onRead(cid, type);
@@ -665,6 +701,7 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    appdata.settings.removeListener(_onReaderNavigationSettingsChanged);
     diagnostics.dispose();
     WidgetsBinding.instance.removeObserver(this);
     if (isFullscreen) {
@@ -765,7 +802,11 @@ class ReaderState extends State<Reader>
       );
     }
     if (!_readingProgressResolutionComplete) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return Scaffold(
+        body: Center(
+          child: CircularProgressIndicator(value: eInkModeEnabled ? 0 : null),
+        ),
+      );
     }
     if (_showProgressConflict) {
       return Scaffold(
@@ -811,20 +852,27 @@ class ReaderState extends State<Reader>
     }
     _checkImagesPerPageChange();
     _syncScreenAwake();
-    return VolumePageScope(
-      enabled: volumeKeyNavigationEnabled,
-      onPrevious: onUp,
-      onNext: onDown,
-      child: KeyboardListener(
-        focusNode: focusNode,
-        autofocus: true,
-        onKeyEvent: onKeyEvent,
-        child: Overlay.wrap(
-          child: ReaderScaffold(
-            child: ReaderGestureDetector(
-              child: ReaderImages(
-                key: Key(
-                  '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+    syncVolumeKeyNavigation();
+    return AnimationPolicy(
+      listenable: appdata.settings,
+      animationsDisabled: () =>
+          eInkModeEnabled ||
+          appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') == true,
+      child: VolumePageScope(
+        enabled: volumeKeyNavigationEnabled,
+        onPrevious: onUp,
+        onNext: onDown,
+        child: KeyboardListener(
+          focusNode: focusNode,
+          autofocus: true,
+          onKeyEvent: onKeyEvent,
+          child: Overlay.wrap(
+            child: ReaderScaffold(
+              child: ReaderGestureDetector(
+                child: ReaderImages(
+                  key: Key(
+                    '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+                  ),
                 ),
               ),
             ),
@@ -1448,19 +1496,30 @@ abstract mixin class ReaderVolumeListener {
   });
 
   bool volumeKeyNavigationEnabled = false;
+  bool isHandlingVolumeNavigation = false;
 
   void onDown() {
-    if (!toNextPage(source: ReadingNavigationSource.userForward)) {
-      toNextChapter(source: ReadingNavigationSource.userForward);
+    isHandlingVolumeNavigation = true;
+    try {
+      if (!toNextPage(source: ReadingNavigationSource.userForward)) {
+        toNextChapter(source: ReadingNavigationSource.userForward);
+      }
+    } finally {
+      isHandlingVolumeNavigation = false;
     }
   }
 
   void onUp() {
-    if (!toPrevPage(source: ReadingNavigationSource.userBackward)) {
-      toPrevChapter(
-        toLastPage: true,
-        source: ReadingNavigationSource.userBackward,
-      );
+    isHandlingVolumeNavigation = true;
+    try {
+      if (!toPrevPage(source: ReadingNavigationSource.userBackward)) {
+        toPrevChapter(
+          toLastPage: true,
+          source: ReadingNavigationSource.userBackward,
+        );
+      }
+    } finally {
+      isHandlingVolumeNavigation = false;
     }
   }
 
@@ -1526,8 +1585,27 @@ abstract mixin class ReaderLocation {
 
   void flushRemoteProgress();
 
-  bool enablePageAnimation(String cid, ComicType type) => appdata.settings
-      .getReaderSetting(cid, type.sourceKey, 'enablePageAnimation');
+  bool enablePageAnimation(String cid, ComicType type) =>
+      appdata.settings.getReaderSetting(
+            cid,
+            type.sourceKey,
+            'eInkRefreshEnabled',
+          ) !=
+          true &&
+      appdata.settings.getReaderSetting(
+            cid,
+            type.sourceKey,
+            'enablePageAnimation',
+          ) ==
+          true;
+
+  bool get ordinaryNavigationAllowed => true;
+
+  bool _blocksOrdinaryNavigation(ReadingNavigationSource source) =>
+      !ordinaryNavigationAllowed &&
+      (source == ReadingNavigationSource.userForward ||
+          source == ReadingNavigationSource.userBackward ||
+          source == ReadingNavigationSource.automatic);
 
   ReaderImageViewController? imageViewController;
 
@@ -1737,6 +1815,9 @@ abstract mixin class ReaderLocation {
   bool toNextPage({
     ReadingNavigationSource source = ReadingNavigationSource.userForward,
   }) {
+    if (_blocksOrdinaryNavigation(source)) {
+      return false;
+    }
     final controller = imageViewController;
     if (source == ReadingNavigationSource.userForward &&
         controller is ContinuousModeState &&
@@ -1757,6 +1838,9 @@ abstract mixin class ReaderLocation {
   bool toPrevPage({
     ReadingNavigationSource source = ReadingNavigationSource.userBackward,
   }) {
+    if (_blocksOrdinaryNavigation(source)) {
+      return false;
+    }
     final controller = imageViewController;
     if (source == ReadingNavigationSource.userBackward &&
         controller is ContinuousModeState &&
@@ -1860,6 +1944,9 @@ abstract mixin class ReaderLocation {
   bool toNextChapter({
     ReadingNavigationSource source = ReadingNavigationSource.userForward,
   }) {
+    if (_blocksOrdinaryNavigation(source)) {
+      return false;
+    }
     if (isLastChapterOfGroup) return false;
     return toChapter(chapter + 1, source: source);
   }
@@ -1870,6 +1957,9 @@ abstract mixin class ReaderLocation {
     bool toLastPage = false,
     ReadingNavigationSource source = ReadingNavigationSource.userBackward,
   }) {
+    if (_blocksOrdinaryNavigation(source)) {
+      return false;
+    }
     if (isFirstChapterOfGroup) return false;
     return toChapter(chapter - 1, toLastPage: toLastPage, source: source);
   }

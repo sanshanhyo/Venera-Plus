@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -68,47 +69,59 @@ class ReaderBrightnessControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final normalizedBrightness = normalizeReaderBrightness(brightness);
+    Widget brightnessControl = enabled
+        ? ListTile(
+            contentPadding: compact ? EdgeInsets.zero : null,
+            title: Text('Reader brightness'.tl),
+            subtitle: Row(
+              children: [
+                const Icon(Icons.brightness_low, size: 20),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      showValueIndicator: AnimationPolicy.disabledOf(context)
+                          ? ShowValueIndicator.never
+                          : ShowValueIndicator.onDrag,
+                      overlayShape: AnimationPolicy.disabledOf(context)
+                          ? SliderComponentShape.noOverlay
+                          : null,
+                    ),
+                    child: Slider(
+                      key: AnimationPolicy.disabledOf(context)
+                          ? ValueKey(enabled)
+                          : null,
+                      min: readerBrightnessMin.toDouble(),
+                      max: readerBrightnessMax.toDouble(),
+                      value: normalizedBrightness,
+                      label: '${normalizedBrightness.toStringAsFixed(1)}%',
+                      onChanged: onBrightnessChanged,
+                      onChangeEnd: onBrightnessChangeEnd,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.brightness_high, size: 20),
+              ],
+            ),
+          )
+        : const SizedBox.shrink();
+    if (!AnimationPolicy.disabledOf(context)) {
+      brightnessControl = AnimatedSize(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+        child: brightnessControl,
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         SwitchListTile(
+          key: AnimationPolicy.disabledOf(context) ? ValueKey(enabled) : null,
           contentPadding: compact ? EdgeInsets.zero : null,
           title: Text('Night dimming'.tl),
           value: enabled,
           onChanged: onEnabledChanged,
         ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-          child: enabled
-              ? ListTile(
-                  contentPadding: compact ? EdgeInsets.zero : null,
-                  title: Text('Reader brightness'.tl),
-                  subtitle: Row(
-                    children: [
-                      const Icon(Icons.brightness_low, size: 20),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            showValueIndicator: ShowValueIndicator.onDrag,
-                          ),
-                          child: Slider(
-                            min: readerBrightnessMin.toDouble(),
-                            max: readerBrightnessMax.toDouble(),
-                            value: normalizedBrightness,
-                            label:
-                                '${normalizedBrightness.toStringAsFixed(1)}%',
-                            onChanged: onBrightnessChanged,
-                            onChangeEnd: onBrightnessChangeEnd,
-                          ),
-                        ),
-                      ),
-                      const Icon(Icons.brightness_high, size: 20),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink(),
-        ),
+        brightnessControl,
       ],
     );
   }
@@ -165,9 +178,9 @@ class ReaderBrightnessBar extends StatelessWidget {
                           enabledThumbRadius: 7,
                           disabledThumbRadius: 7,
                         ),
-                        overlayShape: const RoundSliderOverlayShape(
-                          overlayRadius: 18,
-                        ),
+                        overlayShape: AnimationPolicy.disabledOf(context)
+                            ? SliderComponentShape.noOverlay
+                            : const RoundSliderOverlayShape(overlayRadius: 18),
                         disabledActiveTrackColor: colors.onSurface.withValues(
                           alpha: 0.25,
                         ),

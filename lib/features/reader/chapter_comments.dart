@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -144,7 +145,11 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
   Widget buildBody(BuildContext context) {
     if (_loading) {
       firstLoad();
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: CircularProgressIndicator(
+          value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+        ),
+      );
     } else if (_error != null) {
       return NetworkError(
         message: _error!,
@@ -267,12 +272,15 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
               ),
             ),
             if (sending)
-              const Padding(
-                padding: EdgeInsets.all(8),
+              Padding(
+                padding: const EdgeInsets.all(8),
                 child: SizedBox(
                   width: 24,
                   height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+                    strokeWidth: 2,
+                  ),
                 ),
               )
             else
@@ -499,10 +507,12 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isLiking)
-              const SizedBox(
+              SizedBox(
                 width: 16,
                 height: 16,
-                child: CircularProgressIndicator(),
+                child: CircularProgressIndicator(
+                  value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+                ),
               )
             else if (isLiked)
               Icon(
@@ -786,7 +796,11 @@ class _EmbeddedChapterCommentsPageState
   Widget _buildBody() {
     if (_loading) {
       firstLoad();
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: CircularProgressIndicator(
+          value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+        ),
+      );
     } else if (_error != null) {
       return NetworkError(
         message: _error!,
@@ -877,12 +891,15 @@ class _EmbeddedChapterCommentsPageState
               ),
             ),
             if (sending)
-              const Padding(
-                padding: EdgeInsets.all(8),
+              Padding(
+                padding: const EdgeInsets.all(8),
                 child: SizedBox(
                   width: 24,
                   height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: CircularProgressIndicator(
+                    value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
+                    strokeWidth: 2,
+                  ),
                 ),
               )
             else

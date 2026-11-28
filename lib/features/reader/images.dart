@@ -214,7 +214,11 @@ class ReaderImagesState extends State<ReaderImages> {
   Widget build(BuildContext context) {
     if (reader.isLoading) {
       load();
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: CircularProgressIndicator(
+          value: reader.eInkModeEnabled ? 0 : null,
+        ),
+      );
     } else if (error != null) {
       return GestureDetector(
         onTap: () {
@@ -1059,14 +1063,21 @@ class GalleryModeState extends State<_GalleryMode>
           scrollDirection: reader.mode == ReaderMode.galleryTopToBottom
               ? Axis.vertical
               : Axis.horizontal,
+          scrollPhysics: reader.volumeKeysOnly
+              ? const NeverScrollableScrollPhysics()
+              : reader.eInkModeEnabled
+              ? const _EInkScrollPhysics()
+              : null,
           itemCount: totalVisualPages + 2,
           builder: (BuildContext context, int index) {
             if (index == 0 || index == totalVisualPages + 1) {
               return PhotoViewGalleryPageOptions.customChild(
+                disableGestures: reader.volumeKeysOnly,
                 child: const SizedBox(),
               );
             } else if (isChapterCommentsPage(index)) {
               return PhotoViewGalleryPageOptions.customChild(
+                disableGestures: reader.volumeKeysOnly,
                 child: _buildChapterCommentsPage(),
               );
             } else {
@@ -1086,6 +1097,7 @@ class GalleryModeState extends State<_GalleryMode>
                 );
                 final viewportSize = MediaQuery.of(context).size;
                 return PhotoViewGalleryPageOptions.customChild(
+                  disableGestures: reader.volumeKeysOnly,
                   childSize: viewportSize,
                   controller: photoViewController,
                   minScale: PhotoViewComputedScale.contained * 1.0,
@@ -1121,6 +1133,7 @@ class GalleryModeState extends State<_GalleryMode>
 
               final viewportSize = MediaQuery.of(context).size;
               return PhotoViewGalleryPageOptions.customChild(
+                disableGestures: reader.volumeKeysOnly,
                 childSize: viewportSize,
                 controller: photoViewController,
                 minScale: PhotoViewComputedScale.contained * 1.0,
@@ -1139,6 +1152,7 @@ class GalleryModeState extends State<_GalleryMode>
             // PhotoView's loaded state when system bars change.
             return Builder(
               builder: (context) => PhotoView.customChild(
+                disableGestures: reader.volumeKeysOnly,
                 childSize: MediaQuery.of(context).size,
                 initialScale: PhotoViewComputedScale.contained,
                 minScale: PhotoViewComputedScale.contained * 1.0,
@@ -1153,7 +1167,7 @@ class GalleryModeState extends State<_GalleryMode>
                     child: CircularProgressIndicator(
                       backgroundColor: context.colorScheme.surfaceContainerHigh,
                       value: event == null || event.expectedTotalBytes == null
-                          ? null
+                          ? (reader.eInkModeEnabled ? 0 : null)
                           : event.cumulativeBytesLoaded /
                                 event.expectedTotalBytes!,
                     ),
@@ -1476,6 +1490,11 @@ class GalleryModeState extends State<_GalleryMode>
 
   Future<void> animateToControllerPage(int target) async {
     _endVisualPageAnimation();
+    if (reader.eInkModeEnabled) {
+      controller.jumpToPage(target);
+      _completeVisualPageNavigation(target);
+      return;
+    }
     _targetControllerIndex = target;
     final generation = _visualAnimationGeneration;
     final token = reader.startPageAnimation();
@@ -1589,16 +1608,26 @@ class GalleryModeState extends State<_GalleryMode>
         ? initialScale * 1.75
         : initialScale;
     final size = reader.size;
-    controllerForPage.animateScale?.call(
-      target,
-      Offset(size.width / 2 - location.dx, size.height / 2 - location.dy),
+    final position = Offset(
+      size.width / 2 - location.dx,
+      size.height / 2 - location.dy,
     );
+    if (reader.eInkModeEnabled) {
+      controllerForPage.updateMultiple(scale: target, position: position);
+    } else {
+      controllerForPage.animateScale?.call(target, position);
+    }
   }
 
   Timer? keyRepeatTimer;
 
   @override
   void handleKeyEvent(KeyEvent event) {
+    if (reader.volumeKeysOnly) {
+      keyRepeatTimer?.cancel();
+      keyRepeatTimer = null;
+      return;
+    }
     bool? forward;
     if (reader.mode == ReaderMode.galleryLeftToRight &&
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
@@ -2419,7 +2448,16 @@ class ContinuousModeState extends State<_ContinuousMode>
   double? _futurePosition;
 
   void smoothTo(double offset) {
-    if (HardwareKeyboard.instance.isShiftPressed) {
+    if (reader.volumeKeysOnly || HardwareKeyboard.instance.isShiftPressed) {
+      return;
+    }
+    if (reader.eInkModeEnabled) {
+      scrollController.jumpTo(
+        (scrollController.offset + offset).clamp(
+          scrollController.position.minScrollExtent,
+          scrollController.position.maxScrollExtent,
+        ),
+      );
       return;
     }
     _viewportTurnTarget = null;
@@ -2462,6 +2500,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onPointerSignal(PointerSignalEvent event) {
+    if (reader.volumeKeysOnly) return;
     if (event is PointerScrollEvent) {
       if (!_isMouseScrolling) {
         setState(() {
@@ -2511,10 +2550,13 @@ class ContinuousModeState extends State<_ContinuousMode>
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const SizedBox(
+              SizedBox(
                 width: 18,
                 height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  value: reader.eInkModeEnabled ? 0 : null,
+                ),
               ),
               const SizedBox(width: 12),
               Flexible(child: Text('Loading next chapter'.tl)),
@@ -2654,8 +2696,14 @@ class ContinuousModeState extends State<_ContinuousMode>
           ? Axis.vertical
           : Axis.horizontal,
       reverse: reader.mode == ReaderMode.continuousRightToLeft,
-      physics: isCTRLPressed || _isMouseScrolling || disableScroll
+      physics:
+          reader.volumeKeysOnly ||
+              isCTRLPressed ||
+              _isMouseScrolling ||
+              disableScroll
           ? const NeverScrollableScrollPhysics()
+          : reader.eInkModeEnabled
+          ? const _EInkScrollPhysics()
           : isZoomedIn
           ? const ClampingScrollPhysics()
           : const BouncingScrollPhysics(),
@@ -2746,7 +2794,7 @@ class ContinuousModeState extends State<_ContinuousMode>
             disableScroll = false;
           });
         }
-        if (fingers == 0) {
+        if (fingers == 0 && !reader.volumeKeysOnly) {
           if (jumpToPrevChapter) {
             context.readerScaffold.setFloatingButton(0);
             reader.toPrevChapter(
@@ -2768,12 +2816,14 @@ class ContinuousModeState extends State<_ContinuousMode>
         }
       },
       onPointerPanZoomUpdate: (event) {
+        if (reader.volumeKeysOnly) return;
         if (event.scale == 1.0) {
           _beginUserScroll(endWhenIdle: true);
           smoothTo(0 - event.panDelta.dy);
         }
       },
       onPointerMove: (event) {
+        if (reader.volumeKeysOnly) return;
         Offset value = event.delta;
         if (photoViewController.scale == 1 || fingers != 1) {
           return;
@@ -2888,6 +2938,7 @@ class ContinuousModeState extends State<_ContinuousMode>
     final width = contentSize.width;
     final height = contentSize.height;
     return PhotoView.customChild(
+      disableGestures: reader.volumeKeysOnly,
       backgroundDecoration: BoxDecoration(color: context.colorScheme.surface),
       childSize: contentSize,
       minScale: 1.0,
@@ -2921,6 +2972,10 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   Future<void> animateToPage(int page) {
+    if (reader.eInkModeEnabled) {
+      toPage(page);
+      return Future<void>.value();
+    }
     _invalidateWaterfallRequests();
     var index = _waterfallIndexOfChapterPage(reader.chapter, page) ?? page;
     return itemScrollController.scrollTo(
@@ -2946,10 +3001,15 @@ class ContinuousModeState extends State<_ContinuousMode>
       target = photoViewController.getInitialScale!.call()! * 1.75;
     }
     var size = MediaQuery.of(context).size;
-    photoViewController.animateScale?.call(
-      target,
-      Offset(size.width / 2 - location.dx, size.height / 2 - location.dy),
+    final position = Offset(
+      size.width / 2 - location.dx,
+      size.height / 2 - location.dy,
     );
+    if (reader.eInkModeEnabled) {
+      photoViewController.updateMultiple(scale: target, position: position);
+    } else {
+      photoViewController.animateScale?.call(target, position);
+    }
     onScaleUpdate(target);
   }
 
@@ -3110,6 +3170,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   AutoReadingStep autoScroll(double distance, {required bool acrossChapters}) {
+    if (reader.volumeKeysOnly) return AutoReadingStep.finished;
     if (!autoReadingReady) return AutoReadingStep.waiting;
     final position = scrollController.position;
     final scale = (photoViewController.scale ?? 1.0).clamp(1.0, 2.5);
@@ -3179,6 +3240,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   void handleKeyEvent(KeyEvent event) {
+    if (reader.volumeKeysOnly) return;
     if (event.logicalKey == LogicalKeyboardKey.controlLeft ||
         event.logicalKey == LogicalKeyboardKey.controlRight) {
       setState(() {
@@ -3215,6 +3277,16 @@ class ContinuousModeState extends State<_ContinuousMode>
     } else if (reader.mode == ReaderMode.continuousRightToLeft &&
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
       forward = false;
+    }
+    if (reader.eInkModeEnabled && forward != null) {
+      scrollController.jumpTo(
+        (scrollController.offset + (forward ? 1 : -1) * context.height * 0.25)
+            .clamp(
+              scrollController.position.minScrollExtent,
+              scrollController.position.maxScrollExtent,
+            ),
+      );
+      return;
     }
     if (forward == true) {
       scrollController.animateTo(
@@ -3974,4 +4046,25 @@ AutoReadingImageReadiness _visibleAutoReadingImages(
     ),
     <Object>{for (final image in visible) image.autoReadingIdentity},
   );
+}
+
+/// Stops momentum and settles gallery pages within one display interval.
+class _EInkScrollPhysics extends ClampingScrollPhysics {
+  const _EInkScrollPhysics({super.parent});
+
+  @override
+  _EInkScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _EInkScrollPhysics(parent: buildParent(ancestor));
+
+  // PageView retains its page-boundary calculation and inherits this spring.
+  @override
+  SpringDescription get spring => SpringDescription.withDurationAndBounce(
+    duration: const Duration(milliseconds: 1),
+  );
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) => null;
 }

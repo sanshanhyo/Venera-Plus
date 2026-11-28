@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
@@ -336,17 +337,26 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       _rememberHistory(_historyManager.find(widget.id, ComicType.local));
       if (isFirst) {
         Future.microtask(() {
-          App.rootContext.to(() {
-            return Reader(
-              type: ComicType.local,
-              cid: widget.id,
-              name: localComic.title,
-              chapters: localComic.chapters,
-              history: resolvedHistory,
-              author: localComic.subTitle ?? '',
-              tags: localComic.tags,
-            );
-          });
+          App.rootContext.to(
+            () {
+              return Reader(
+                type: ComicType.local,
+                cid: widget.id,
+                name: localComic.title,
+                chapters: localComic.chapters,
+                history: resolvedHistory,
+                author: localComic.subTitle ?? '',
+                tags: localComic.tags,
+              );
+            },
+            animationsDisabled: () =>
+                appdata.settings.getReaderSetting(
+                  widget.id,
+                  ComicType.local.sourceKey,
+                  'eInkRefreshEnabled',
+                ) ==
+                true,
+          );
           App.mainNavigatorKey!.currentContext!.pop();
         });
         isFirst = false;

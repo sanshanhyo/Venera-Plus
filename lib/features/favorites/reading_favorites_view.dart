@@ -290,6 +290,13 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
     } else {
       App.mainNavigatorKey?.currentContext?.to(
         () => ReaderWithLoading(id: c.id, sourceKey: c.sourceKey),
+        animationsDisabled: () =>
+            appdata.settings.getReaderSetting(
+              c.id,
+              c.sourceKey,
+              'eInkRefreshEnabled',
+            ) ==
+            true,
       );
     }
   }
@@ -305,6 +312,13 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
           onClick: () {
             App.mainNavigatorKey?.currentContext?.to(
               () => ReaderWithLoading(id: item.id, sourceKey: item.sourceKey),
+              animationsDisabled: () =>
+                  appdata.settings.getReaderSetting(
+                    item.id,
+                    item.sourceKey,
+                    'eInkRefreshEnabled',
+                  ) ==
+                  true,
             );
           },
         )

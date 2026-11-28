@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -30,6 +31,13 @@ Future<void> openComic(
   if (read || comic.sourceKey == 'local') {
     await context.to(
       () => ReaderWithLoading(id: comic.id, sourceKey: comic.sourceKey),
+      animationsDisabled: () =>
+          appdata.settings.getReaderSetting(
+            comic.id,
+            comic.sourceKey,
+            'eInkRefreshEnabled',
+          ) ==
+          true,
     );
   } else {
     await context.to(

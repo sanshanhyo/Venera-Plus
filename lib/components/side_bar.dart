@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -15,9 +16,12 @@ class SideBarRoute<T> extends PopupRoute<T> {
     required this.width,
     this.addBottomPadding = true,
     this.addTopPadding = true,
+    this.animationPolicy,
   });
 
   final Widget widget;
+
+  final AnimationPolicy? animationPolicy;
 
   final bool showBarrier;
 
@@ -34,7 +38,22 @@ class SideBarRoute<T> extends PopupRoute<T> {
   bool _barrierSawPointerDown = false;
 
   @override
-  Color? get barrierColor => showBarrier ? Colors.black54 : Colors.transparent;
+  void install() {
+    super.install();
+    animationPolicy?.listenable.addListener(changedInternalState);
+  }
+
+  @override
+  void dispose() {
+    animationPolicy?.listenable.removeListener(changedInternalState);
+    super.dispose();
+  }
+
+  @override
+  Color? get barrierColor =>
+      showBarrier && animationPolicy?.animationsDisabled() != true
+      ? Colors.black54
+      : Colors.transparent;
 
   @override
   bool get barrierDismissible => dismissible;
@@ -83,8 +102,15 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    final child = Builder(builder: _buildContent);
+    return animationPolicy?.wrap(context, child) ?? child;
+  }
+
+  Widget _buildContent(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     bool showSideBar = mediaQuery.size.width > width;
+    final eInk = animationPolicy?.animationsDisabled() == true;
+    final colors = Theme.of(context).colorScheme;
 
     Widget body = widget;
 
@@ -112,8 +138,9 @@ class SideBarRoute<T> extends PopupRoute<T> {
         borderRadius: showSideBar
             ? const BorderRadius.horizontal(left: Radius.circular(16))
             : null,
-        color: Theme.of(context).colorScheme.surfaceTint,
-        boxShadow: context.brightness == ui.Brightness.dark
+        color: eInk ? colors.surface.withValues(alpha: 1) : colors.surfaceTint,
+        border: eInk ? Border.all(color: colors.outlineVariant) : null,
+        boxShadow: !eInk && context.brightness == ui.Brightness.dark
             ? [
                 BoxShadow(
                   color: Colors.white.withAlpha(50),
@@ -140,7 +167,9 @@ class SideBarRoute<T> extends PopupRoute<T> {
                     : 0,
               ),
               color: useSurfaceTintColor
-                  ? Theme.of(context).colorScheme.surfaceTint.withAlpha(20)
+                  ? eInk
+                        ? colors.surfaceContainer.withValues(alpha: 1)
+                        : colors.surfaceTint.withAlpha(20)
                   : null,
               child: body,
             ),
@@ -149,7 +178,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
       ),
     );
 
-    if (App.isIOS) {
+    if (App.isIOS && animationPolicy?.animationsDisabled() != true) {
       body = IOSBackGestureDetector(
         enabledCallback: () => true,
         gestureWidth: 20.0,
@@ -163,7 +192,16 @@ class SideBarRoute<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 300);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 300);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -172,6 +210,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true) return child;
     var offset = Tween<Offset>(
       begin: const Offset(1, 0),
       end: const Offset(0, 0),
@@ -196,7 +235,8 @@ Future<void> showSideBar(
 }) {
   return Navigator.of(context).push(
     SideBarRoute(
-      widget,
+      InheritedTheme.captureAll(context, widget),
+      animationPolicy: AnimationPolicy.maybeOf(context),
       showBarrier: showBarrier,
       useSurfaceTintColor: useSurfaceTintColor,
       dismissible: dismissible,

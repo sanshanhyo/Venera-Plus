@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,12 +8,28 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class PopUpWidget<T> extends PopupRoute<T> {
-  PopUpWidget(this.widget);
+  PopUpWidget(this.widget, {this.animationPolicy});
 
   final Widget widget;
 
+  final AnimationPolicy? animationPolicy;
+
   @override
-  Color? get barrierColor => Colors.black54;
+  void install() {
+    super.install();
+    animationPolicy?.listenable.addListener(changedInternalState);
+  }
+
+  @override
+  void dispose() {
+    animationPolicy?.listenable.removeListener(changedInternalState);
+    super.dispose();
+  }
+
+  @override
+  Color? get barrierColor => animationPolicy?.animationsDisabled() == true
+      ? Colors.transparent
+      : Colors.black54;
 
   @override
   bool get barrierDismissible => true;
@@ -26,14 +43,23 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    final child = Builder(builder: _buildContent);
+    return animationPolicy?.wrap(context, child) ?? child;
+  }
+
+  Widget _buildContent(BuildContext context) {
     var height = MediaQuery.of(context).size.height * 0.9;
     bool showPopUp = MediaQuery.of(context).size.width > 500;
+    final eInk = animationPolicy?.animationsDisabled() == true;
     Widget body = PopupIndicatorWidget(
       child: Container(
         decoration: showPopUp
             ? BoxDecoration(
                 borderRadius: BorderRadius.all(Radius.circular(12)),
-                boxShadow: context.brightness == ui.Brightness.dark
+                border: eInk
+                    ? Border.all(color: context.colorScheme.outlineVariant)
+                    : null,
+                boxShadow: !eInk && context.brightness == ui.Brightness.dark
                     ? [
                         BoxShadow(
                           color: Colors.white.withAlpha(50),
@@ -55,7 +81,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
         ),
       ),
     );
-    if (App.isIOS) {
+    if (App.isIOS && animationPolicy?.animationsDisabled() != true) {
       body = IOSBackGestureDetector(
         enabledCallback: () => true,
         gestureWidth: 20.0,
@@ -75,7 +101,16 @@ class PopUpWidget<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 350);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 350);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -84,6 +119,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true) return child;
     return FadeTransition(
       opacity: animation.drive(
         Tween(begin: 0.0, end: 1.0).chain(CurveTween(curve: Curves.ease)),
@@ -105,10 +141,12 @@ class PopupIndicatorWidget extends InheritedWidget {
 }
 
 Future<T> showPopUpWidget<T>(BuildContext context, Widget widget) async {
-  return await Navigator.of(
-    context,
-    rootNavigator: true,
-  ).push(PopUpWidget(widget));
+  return await Navigator.of(context, rootNavigator: true).push(
+    PopUpWidget(
+      InheritedTheme.captureAll(context, widget),
+      animationPolicy: AnimationPolicy.maybeOf(context),
+    ),
+  );
 }
 
 class PopUpWidgetScaffold extends StatefulWidget {
@@ -142,6 +180,8 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
             decoration: BoxDecoration(
               color: top
                   ? null
+                  : AnimationPolicy.disabledOf(context)
+                  ? context.colorScheme.surfaceContainer.withValues(alpha: 1)
                   : Theme.of(context).colorScheme.surfaceTint.withAlpha(20),
             ),
             child: Row(

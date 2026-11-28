@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -206,6 +207,9 @@ class _CloudHomeViewState extends State<CloudHomeView> {
   Future<void> _showDirectoryOptions(CloudHomeItem item) async {
     final selected = await showDialog<CloudHomeDirectoryOverride>(
       context: context,
+      animationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) => SimpleDialog(
         title: Text(item.name),
         children: [

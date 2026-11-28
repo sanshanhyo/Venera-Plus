@@ -315,6 +315,7 @@ class ReaderGestureDetectorState
   }
 
   void onMouseWheel(bool forward) {
+    if (reader.volumeKeysOnly) return;
     if (HardwareKeyboard.instance.isControlPressed) {
       return;
     }
@@ -348,7 +349,8 @@ class ReaderGestureDetectorState
   TapUpDetails? _previousEvent;
 
   bool get _canPullToCollect {
-    if (context.readerScaffold.isOpen ||
+    if (reader.eInkModeEnabled ||
+        context.readerScaffold.isOpen ||
         reader.isLoading ||
         reader.isPageAnimating ||
         reader.isOnChapterCommentsPage) {
@@ -417,11 +419,12 @@ class ReaderGestureDetectorState
       if (reader.isOnChapterCommentsPage) {
         return;
       }
-      if (appdata.settings.getReaderSetting(
-        reader.cid,
-        reader.type.sourceKey,
-        'enableTapToTurnPages',
-      )) {
+      if (!reader.volumeKeysOnly &&
+          appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'enableTapToTurnPages',
+          )) {
         bool isLeft = false, isRight = false, isTop = false, isBottom = false;
         final width = context.width;
         final height = context.height;

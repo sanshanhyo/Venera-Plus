@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -258,6 +259,13 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
               initialPage: page,
               initialNavigationSource: ReadingNavigationSource.userSeek,
             ),
+            animationsDisabled: () =>
+                appdata.settings.getReaderSetting(
+                  comic.id,
+                  comic.sourceKey,
+                  'eInkRefreshEnabled',
+                ) ==
+                true,
           );
         },
       ),

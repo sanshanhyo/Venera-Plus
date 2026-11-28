@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -107,13 +108,21 @@ class FlyoutState extends State<Flyout> {
     var rect = renderBox.localToGlobal(Offset.zero) & renderBox.size;
     var navigator =
         widget.navigator ?? Navigator.of(context, rootNavigator: true);
+    final animationPolicy = AnimationPolicy.maybeOf(context);
+    final themes = InheritedTheme.capture(from: context, to: navigator.context);
     navigator.push(
       PageRouteBuilder(
         fullscreenDialog: true,
         barrierDismissible: true,
         opaque: false,
-        transitionDuration: fastAnimationDuration,
-        reverseTransitionDuration: fastAnimationDuration,
+        transitionDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
+        reverseTransitionDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
         pageBuilder: (context, animation, secondaryAnimation) {
           var left = rect.left;
           var top = rect.bottom;
@@ -131,6 +140,7 @@ class FlyoutState extends State<Flyout> {
             Animation<double> secondaryAnimation,
             Widget flyout,
           ) {
+            if (animationPolicy?.animationsDisabled() == true) return flyout;
             return SlideTransition(
               position: Tween<Offset>(
                 begin: const Offset(0, -0.05),
@@ -146,11 +156,16 @@ class FlyoutState extends State<Flyout> {
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: navigator.pop,
-                  child: AnimatedBuilder(
-                    animation: animation,
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge([
+                      animation,
+                      animationPolicy?.listenable,
+                    ]),
                     builder: (context, builder) {
                       return ColoredBox(
-                        color: Colors.black.toOpacity(0.3 * animation.value),
+                        color: animationPolicy?.animationsDisabled() == true
+                            ? Colors.transparent
+                            : Colors.black.toOpacity(0.3 * animation.value),
                       );
                     },
                   ),
@@ -167,7 +182,7 @@ class FlyoutState extends State<Flyout> {
                   secondaryAnimation,
                   Align(
                     alignment: Alignment.topLeft,
-                    child: widget.flyoutBuilder(context),
+                    child: themes.wrap(Builder(builder: widget.flyoutBuilder)),
                   ),
                 ),
               ),
@@ -201,13 +216,24 @@ class FlyoutContent extends StatelessWidget {
         child: Material(
           borderRadius: BorderRadius.circular(8),
           type: MaterialType.card,
-          color: context.colorScheme.surface.toOpacity(0.82),
+          color: AnimationPolicy.disabledOf(context)
+              ? context.colorScheme.surface.withValues(alpha: 1)
+              : context.colorScheme.surface.toOpacity(0.82),
+          elevation: 0,
+          shadowColor: AnimationPolicy.disabledOf(context)
+              ? Colors.transparent
+              : null,
+          surfaceTintColor: AnimationPolicy.disabledOf(context)
+              ? Colors.transparent
+              : null,
           child: Container(
             constraints: const BoxConstraints(minWidth: minFlyoutWidth),
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(8),
-              border: context.brightness == ui.Brightness.dark
+              border:
+                  AnimationPolicy.disabledOf(context) ||
+                      context.brightness == ui.Brightness.dark
                   ? Border.all(color: context.colorScheme.outlineVariant)
                   : null,
             ),

@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_shell/home_page.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_controller.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_view.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_settings_view.dart';
@@ -500,6 +501,89 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('E-Ink Home settings picker is neutral and has no dim scrim', (
+    tester,
+  ) async {
+    final previousSettings =
+        jsonDecode(jsonEncode(appdata.toJson()['settings']))
+            as Map<String, dynamic>;
+    addTearDown(() => appdata.settings.replaceAll(previousSettings));
+    appdata.settings['deviceId'] = '';
+    appdata.settings['deviceSpecificSettings'] = <String, dynamic>{};
+    appdata.settings['eInkRefreshEnabled'] = true;
+
+    final controller = _BrowserController()
+      ..availableLibraries = const [
+        _demoLibrary,
+        RemoteLibrary(
+          id: 'second',
+          sourceKey: 'second-source',
+          accountId: 'different-account',
+          directories: ['/Books/', '/Magazine/'],
+          name: 'Second library',
+        ),
+      ];
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+        ),
+        builder: (context, child) => AnimationPolicy(
+          listenable: appdata.settings,
+          animationsDisabled: () =>
+              appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+              true,
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  showCloudHomeSettings(context, controller: controller),
+              child: const Text('Configure'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Configure'));
+    await tester.pumpAndSettle();
+    final settingsContext = tester.element(find.text('Cloud Home Settings'));
+    final settingsRoute = ModalRoute.of(settingsContext)!;
+    expect(settingsRoute.barrierColor, Colors.transparent);
+    expect(settingsRoute.transitionDuration, Duration.zero);
+    expect(
+      Theme.of(settingsContext).colorScheme.primary.r,
+      closeTo(Theme.of(settingsContext).colorScheme.primary.g, 0.01),
+    );
+
+    await tester.tap(find.byKey(const Key('cloud-home-library')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second library').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cloud-home-start-directory')));
+    await tester.pumpAndSettle();
+
+    final pickerContext = tester.element(find.byType(AlertDialog).last);
+    final pickerRoute = ModalRoute.of(pickerContext)!;
+    expect(pickerRoute.barrierColor, Colors.transparent);
+    expect(pickerRoute.barrierDismissible, isTrue);
+    expect(pickerRoute.transitionDuration, Duration.zero);
+    expect(
+      Theme.of(pickerContext).colorScheme.primary.r,
+      closeTo(Theme.of(pickerContext).colorScheme.primary.g, 0.01),
+    );
+    await tester.tapAt(const Offset(50, 50));
+    await tester.pumpAndSettle();
+    expect(pickerRoute.isActive, isFalse);
+    expect(find.byKey(const Key('cloud-home-select-start-page')), findsNothing);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('Cloud Home Settings'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('unmounted Home guides to imported libraries', (tester) async {
     final controller = _BrowserController()..mounted = false;

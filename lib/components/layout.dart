@@ -1,3 +1,4 @@
+import 'package:venera_plus/components/animation_policy.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -214,14 +215,14 @@ class SliverAnimatedVisibility extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     var child = visible ? this.child : const SizedBox.shrink();
-
-    return SliverToBoxAdapter(
-      child: AnimatedSize(
+    if (!AnimationPolicy.disabledOf(context)) {
+      child = AnimatedSize(
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeInOut,
         alignment: Alignment.topCenter,
         child: child,
-      ),
-    );
+      );
+    }
+    return SliverToBoxAdapter(child: child);
   }
 }

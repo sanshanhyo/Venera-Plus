@@ -1,3 +1,4 @@
+import 'package:venera_plus/foundation/appdata.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
@@ -232,6 +233,13 @@ class LocalComic with HistoryMixin implements Comic {
         author: subtitle,
         tags: tags,
       ),
+      animationsDisabled: () =>
+          appdata.settings.getReaderSetting(
+            id,
+            comicType.sourceKey,
+            'eInkRefreshEnabled',
+          ) ==
+          true,
     );
   }
 

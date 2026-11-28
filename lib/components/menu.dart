@@ -1,3 +1,4 @@
+import 'animation_policy.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -7,10 +8,17 @@ import 'effects.dart';
 import 'gesture.dart';
 
 void showMenuX(BuildContext context, Offset location, List<MenuEntry> entries) {
-  Navigator.of(
-    context,
-    rootNavigator: true,
-  ).push(_MenuRoute(entries, location));
+  Navigator.of(context, rootNavigator: true).push(
+    _MenuRoute(
+      entries,
+      location,
+      themes: InheritedTheme.capture(
+        from: context,
+        to: Navigator.of(context, rootNavigator: true).context,
+      ),
+      animationPolicy: AnimationPolicy.maybeOf(context),
+    ),
+  );
 }
 
 class _MenuRoute<T> extends PopupRoute<T> {
@@ -18,7 +26,15 @@ class _MenuRoute<T> extends PopupRoute<T> {
 
   final Offset location;
 
-  _MenuRoute(this.entries, this.location);
+  _MenuRoute(
+    this.entries,
+    this.location, {
+    required this.themes,
+    this.animationPolicy,
+  });
+
+  final CapturedThemes themes;
+  final AnimationPolicy? animationPolicy;
 
   @override
   Color? get barrierColor => Colors.transparent;
@@ -36,7 +52,10 @@ class _MenuRoute<T> extends PopupRoute<T> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) {
+  ) => themes.wrap(Builder(builder: _buildMenu));
+
+  Widget _buildMenu(BuildContext context) {
+    final eInk = AnimationPolicy.disabledOf(context);
     var width = entries.first.icon == null ? 216.0 : 242.0;
     final size = MediaQuery.of(context).size;
     var left = location.dx;
@@ -59,21 +78,27 @@ class _MenuRoute<T> extends PopupRoute<T> {
           child: Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(4),
-              border: context.brightness == Brightness.dark
+              border: eInk || context.brightness == Brightness.dark
                   ? Border.all(color: context.colorScheme.outlineVariant)
                   : null,
-              boxShadow: [
-                BoxShadow(
-                  color: context.colorScheme.shadow.toOpacity(0.2),
-                  blurRadius: 8,
-                  blurStyle: BlurStyle.outer,
-                ),
-              ],
+              boxShadow: eInk
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: context.colorScheme.shadow.toOpacity(0.2),
+                        blurRadius: 8,
+                        blurStyle: BlurStyle.outer,
+                      ),
+                    ],
             ),
             child: BlurEffect(
               borderRadius: BorderRadius.circular(4),
               child: Material(
-                color: context.colorScheme.surface.toOpacity(0.92),
+                color: eInk
+                    ? context.colorScheme.surface.withValues(alpha: 1)
+                    : context.colorScheme.surface.toOpacity(0.92),
+                shadowColor: eInk ? Colors.transparent : null,
+                surfaceTintColor: eInk ? Colors.transparent : null,
                 borderRadius: BorderRadius.circular(4),
                 child: Container(
                   width: width,
@@ -97,6 +122,9 @@ class _MenuRoute<T> extends PopupRoute<T> {
   }
 
   Widget buildEntry(MenuEntry entry, BuildContext context) {
+    final color = AnimationPolicy.disabledOf(context)
+        ? context.colorScheme.onSurface
+        : entry.color;
     return ClickInkWell(
       borderRadius: BorderRadius.circular(4),
       onTap: () {
@@ -109,15 +137,14 @@ class _MenuRoute<T> extends PopupRoute<T> {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
             children: [
-              if (entry.icon != null)
-                Icon(entry.icon, size: 18, color: entry.color),
+              if (entry.icon != null) Icon(entry.icon, size: 18, color: color),
               const SizedBox(width: 12),
               Expanded(
                 child: Tooltip(
                   message: entry.text,
                   child: Text(
                     entry.text,
-                    style: TextStyle(color: entry.color),
+                    style: TextStyle(color: color),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -131,7 +158,16 @@ class _MenuRoute<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 200);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 200);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -140,6 +176,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true) return child;
     return FadeTransition(
       opacity: animation.drive(
         Tween<double>(begin: 0, end: 1).chain(CurveTween(curve: Curves.ease)),
