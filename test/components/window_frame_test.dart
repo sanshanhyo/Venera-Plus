@@ -37,6 +37,7 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('window_manager'), null);
   });
 
+  // macOS uses native window controls instead of the Flutter window buttons.
   for (final readerRegisteredFirst in [false, true]) {
     testWidgets(
       'reader veto precedes sync regardless of registration order (readerFirst=$readerRegisteredFirst)',
@@ -75,6 +76,7 @@ void main() {
         expect(events, ['reader', 'sync', 'prepare', 'exit']);
         expect(tester.takeException(), isNull);
       },
+      skip: App.isMacOS,
     );
   }
 
@@ -105,7 +107,7 @@ void main() {
     await tester.pump();
     expect(exits, 1);
     expect(tester.takeException(), isNull);
-  });
+  }, skip: App.isMacOS);
 
   testWidgets('save failure keeps the window responsive to another close', (
     tester,
@@ -130,5 +132,5 @@ void main() {
     expect(preparations, 2);
     expect(exits, 0);
     expect(tester.takeException(), isNull);
-  });
+  }, skip: App.isMacOS);
 }

@@ -15,7 +15,11 @@ void main() {
     session.cookies.clear();
     session.urls.clear();
     session.loggedIn = false;
+    final previous = InAppWebViewPlatform.instance;
     InAppWebViewPlatform.instance = _CookiePlatform(session);
+    addTearDown(() {
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+    });
   });
 
   for (final cancel in [false, true]) {
@@ -107,7 +111,10 @@ void main() {
         );
         if (login != null) {
           expect(login.userAgent, contains('Chrome/'));
-          login.onStarted!(_Controller(session));
+          final view = tester.widget<InAppWebView>(find.byType(InAppWebView));
+          final controller = _Controller(session);
+          view.platform.params.onWebViewCreated!(controller);
+          view.platform.params.onProgressChanged!(controller, 100);
         }
         await tester.pump(const Duration(seconds: 2));
         expect(returned, isFalse);
@@ -183,9 +190,28 @@ class _CookiePlatform extends InAppWebViewPlatform {
   final _Session session;
 
   @override
+  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
+    PlatformInAppWebViewWidgetCreationParams params,
+  ) => _View(params);
+
+  @override
   PlatformCookieManager createPlatformCookieManager(
     PlatformCookieManagerCreationParams params,
   ) => _Cookies(params, session);
+}
+
+class _View extends PlatformInAppWebViewWidget {
+  _View(super.params) : super.implementation();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+
+  @override
+  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
+      InAppWebViewController.fromPlatform(platform: controller) as T;
+
+  @override
+  void dispose() {}
 }
 
 class _Cookies extends PlatformCookieManager {

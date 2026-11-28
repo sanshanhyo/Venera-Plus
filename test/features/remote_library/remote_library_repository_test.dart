@@ -203,7 +203,9 @@ void main() {
         db.execute('''
           INSERT INTO remote_library_root_membership VALUES
             ('library', '/new/', 'newer-target');
-          INSERT INTO remote_library_state VALUES ('library', 400, 1);
+          INSERT INTO remote_library_state
+            (config_key, last_successful_sync, index_initialized)
+          VALUES ('library', 400, 1);
         ''');
       });
       _withDatabase('${dataDir.path}/webdav_library.db', (db) {

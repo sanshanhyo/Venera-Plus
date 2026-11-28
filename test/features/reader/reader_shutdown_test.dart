@@ -199,14 +199,23 @@ void main() {
       reader.elapsed = const Duration(seconds: 15);
       expect(reader.session.isRunning, isTrue);
 
-      await tester.tap(find.byType(WindowButton).last);
+      if (App.isMacOS) {
+        expect(reader.onWindowClose(), isFalse);
+      } else {
+        await tester.tap(find.byType(WindowButton).last);
+      }
       await tester.pumpAndSettle();
       expect(key.currentState, isNull);
       expect(reader.session.isRunning, isFalse);
       expect(exits, 0);
       expect(histories.flushes, 0);
-      await tester.tap(find.byType(WindowButton).last);
-      await tester.tap(find.byType(WindowButton).last);
+      if (App.isMacOS) {
+        unawaited(exitApp());
+        unawaited(exitApp());
+      } else {
+        await tester.tap(find.byType(WindowButton).last);
+        await tester.tap(find.byType(WindowButton).last);
+      }
       expect(exits, 0);
       expect(histories.durations, const [Duration(seconds: 10)]);
       expect(histories.flushes, 0);
