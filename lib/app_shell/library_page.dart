@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -7,6 +8,7 @@ import 'package:venera_plus/features/image_favorites/image_favorites.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
+import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 /// Wraps a kept-alive view with focus, hero, ticker, pointer, and semantics
@@ -90,18 +92,31 @@ class LibraryPage extends StatefulWidget {
 }
 
 class LibraryPageState extends State<LibraryPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late TabController _tabController;
   late LibrarySection _currentSection;
 
-  static const _sections = [
+  static const _allSections = [
     LibrarySection.favorites,
     LibrarySection.local,
     LibrarySection.images,
     LibrarySection.history,
   ];
 
+  late List<LibrarySection> _sections;
+
   LibrarySection get currentSection => _currentSection;
+
+  List<LibrarySection> _visibleSections() => [
+    for (final section in _allSections)
+      if (isNavigationEntryVisible(switch (section) {
+        LibrarySection.favorites => NavigationEntry.libraryFavorites,
+        LibrarySection.local => NavigationEntry.libraryLocal,
+        LibrarySection.images => NavigationEntry.libraryImageFavorites,
+        LibrarySection.history => NavigationEntry.libraryHistory,
+      }))
+        section,
+  ];
 
   LibrarySection _resolveInitialSection() {
     if (widget.initialSection != null) {
@@ -121,19 +136,44 @@ class LibraryPageState extends State<LibraryPage>
   @override
   void initState() {
     super.initState();
+    _sections = _visibleSections();
     _currentSection = _resolveInitialSection();
+    if (!_sections.contains(_currentSection) && _sections.isNotEmpty) {
+      _currentSection = _sections.first;
+    }
     _tabController = TabController(
       length: _sections.length,
-      initialIndex: _sections.indexOf(_currentSection),
+      initialIndex: _sections.isEmpty ? 0 : _sections.indexOf(_currentSection),
       vsync: this,
     );
     _tabController.addListener(_onTabChanged);
+    appdata.settings.addListener(_onVisibilityChanged);
 
     appdata.implicitData['librarySection'] = _currentSection.name;
     appdata.writeImplicitData();
   }
 
+  void _onVisibilityChanged() {
+    final sections = _visibleSections();
+    if (listEquals(sections, _sections)) return;
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    _sections = sections;
+    if (!_sections.contains(_currentSection) && _sections.isNotEmpty) {
+      _currentSection = _sections.first;
+      appdata.implicitData['librarySection'] = _currentSection.name;
+      appdata.writeImplicitData();
+    }
+    _tabController = TabController(
+      length: _sections.length,
+      initialIndex: _sections.isEmpty ? 0 : _sections.indexOf(_currentSection),
+      vsync: this,
+    )..addListener(_onTabChanged);
+    if (mounted) setState(() {});
+  }
+
   void _onTabChanged() {
+    if (_sections.isEmpty) return;
     final newSection = _sections[_tabController.index];
     if (newSection != _currentSection) {
       setState(() {
@@ -171,6 +211,7 @@ class LibraryPageState extends State<LibraryPage>
 
   @override
   void dispose() {
+    appdata.settings.removeListener(_onVisibilityChanged);
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     super.dispose();
@@ -221,12 +262,18 @@ class LibraryPageState extends State<LibraryPage>
 
   @override
   Widget build(BuildContext context) {
+    if (_sections.isEmpty) {
+      return Center(
+        child: Text('All navigation entries in this section are hidden'.tl),
+      );
+    }
     final libraryView = NestedScrollView(
       floatHeaderSlivers: true,
       headerSliverBuilder: (context, innerBoxIsScrolled) => [
         SliverToBoxAdapter(
           child: Material(
             child: AppTabBar(
+              key: ValueKey(_sections.map((section) => section.name).join(',')),
               controller: _tabController,
               tabs: _sections
                   .map((section) => Tab(text: _sectionTitle(section)))
@@ -243,6 +290,7 @@ class LibraryPageState extends State<LibraryPage>
             children: [
               for (final section in _sections)
                 PrimaryScrollController.none(
+                  key: ValueKey(section),
                   child: KeepAliveView(
                     key: ValueKey('library_section_${section.name}'),
                     isActive: widget.isActive && _currentSection == section,

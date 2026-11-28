@@ -883,6 +883,9 @@ class Settings with ChangeNotifier {
     'comicSourceListUrl': "",
     'preloadImageCount': 4,
     'initialPage': StartupPage.home.id,
+    'navigationVisibility': <String, bool>{},
+    'settingsNavigationPosition': 'normal',
+    'showHistoryNavigationEntry': false,
     'comicListDisplayMode': 'paging', // paging, continuous
     'showPageNumberInReader': true,
     'showSingleImageOnFirstPage': false,

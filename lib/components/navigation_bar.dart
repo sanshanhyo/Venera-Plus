@@ -32,6 +32,8 @@ class NaviPane extends StatefulWidget {
     required this.paneItems,
     required this.paneActions,
     required this.pageBuilder,
+    this.pageIds,
+    this.footerPageIds = const [],
     this.initialPage = 0,
     this.onPageChanged,
     required this.observer,
@@ -40,6 +42,13 @@ class NaviPane extends StatefulWidget {
   });
 
   final List<PaneItemEntry> paneItems;
+
+  /// Stable destination IDs corresponding to [paneItems].
+  /// Callers that omit this keep the original zero-based IDs.
+  final List<int>? pageIds;
+
+  /// Destinations kept together at the lower-left edge of the navigation.
+  final List<int> footerPageIds;
 
   final List<Widget> paneActions;
 
@@ -68,11 +77,34 @@ class NaviPaneState extends State<NaviPane>
   final _volumeNavigationObserver = VolumeNavigationObserver();
   bool _canPop = true;
 
-  late int _currentPage = widget.initialPage;
+  late int _currentPage = _resolvePage(widget.initialPage);
+
+  int _pageIdAt(int index) => widget.pageIds?[index] ?? index;
+
+  List<int> get _footerIndices => [
+    for (var i = 0; i < widget.paneItems.length; i++)
+      if (widget.footerPageIds.contains(_pageIdAt(i))) i,
+  ];
+
+  List<int> get _mainIndices => [
+    for (var i = 0; i < widget.paneItems.length; i++)
+      if (!widget.footerPageIds.contains(_pageIdAt(i))) i,
+  ];
+
+  PaneItemEntry get _currentItem =>
+      widget.paneItems[widget.pageIds?.indexOf(currentPage) ?? currentPage];
+
+  int _resolvePage(int page) {
+    for (var i = 0; i < widget.paneItems.length; i++) {
+      if (_pageIdAt(i) == page) return page;
+    }
+    return _pageIdAt(0);
+  }
 
   int get currentPage => _currentPage;
 
   set currentPage(int value) {
+    value = _resolvePage(value);
     if (value == _currentPage) return;
     _currentPage = value;
     widget.onPageChanged?.call(value);
@@ -100,14 +132,18 @@ class NaviPaneState extends State<NaviPane>
 
   static const _kTopBarHeight = 48.0;
 
+  double get _bottomNavigationHeight =>
+      _kBottomBarHeight * math.max(1, _footerIndices.length);
+
   double get bottomBarHeight =>
-      _kBottomBarHeight + MediaQuery.of(context).padding.bottom;
+      _bottomNavigationHeight + MediaQuery.of(context).padding.bottom;
 
   void onNavigatorStateChange() {
     onRebuild(context);
   }
 
   void updatePage(int index) {
+    index = _resolvePage(index);
     for (var listener in _naviItemTapListeners) {
       listener(index);
     }
@@ -125,6 +161,11 @@ class NaviPaneState extends State<NaviPane>
 
   @override
   void initState() {
+    assert(widget.paneItems.isNotEmpty);
+    assert(
+      widget.pageIds == null ||
+          widget.pageIds!.length == widget.paneItems.length,
+    );
     controller = AnimationController(
       duration: const Duration(milliseconds: 250),
       lowerBound: 0,
@@ -133,6 +174,27 @@ class NaviPaneState extends State<NaviPane>
     );
     widget.observer.addListener(onNavigatorStateChange);
     super.initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant NaviPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    assert(widget.paneItems.isNotEmpty);
+    assert(
+      widget.pageIds == null ||
+          widget.pageIds!.length == widget.paneItems.length,
+    );
+    final previousPage = _currentPage;
+    _currentPage = _resolvePage(_currentPage);
+    mainViewUpdateHandler?.call();
+    if (previousPage != _currentPage) {
+      final nextPage = _currentPage;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && currentPage == nextPage) {
+          widget.onPageChanged?.call(nextPage);
+        }
+      });
+    }
   }
 
   @override
@@ -269,7 +331,7 @@ class NaviPaneState extends State<NaviPane>
           children: [
             Expanded(
               child: Text(
-                widget.paneItems[currentPage].label,
+                _currentItem.label,
                 style: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
@@ -285,13 +347,27 @@ class NaviPaneState extends State<NaviPane>
     );
   }
 
+  Widget _buildBottomEntry(int index) {
+    return SizedBox(
+      height: _kBottomBarHeight,
+      child: _SingleBottomNaviWidget(
+        enabled: currentPage == _pageIdAt(index),
+        entry: widget.paneItems[index],
+        onTap: () => updatePage(_pageIdAt(index)),
+        key: ValueKey(_pageIdAt(index)),
+      ),
+    );
+  }
+
   Widget buildBottom() {
+    final footerIndices = _footerIndices;
+    final mainIndices = _mainIndices;
     return Material(
       textStyle: Theme.of(context).textTheme.labelSmall,
       elevation: 0,
       child: Container(
-        height: _kBottomBarHeight,
-        decoration: BoxDecoration(
+        height: _bottomNavigationHeight,
+        foregroundDecoration: BoxDecoration(
           border: Border(
             top: BorderSide(
               color: Theme.of(context).colorScheme.outlineVariant,
@@ -300,18 +376,30 @@ class NaviPaneState extends State<NaviPane>
           ),
         ),
         child: Row(
-          children: List<Widget>.generate(widget.paneItems.length, (index) {
-            return Expanded(
-              child: _SingleBottomNaviWidget(
-                enabled: currentPage == index,
-                entry: widget.paneItems[index],
-                onTap: () {
-                  updatePage(index);
-                },
-                key: ValueKey(index),
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (footerIndices.isNotEmpty)
+              SizedBox(
+                width: _kFoldedSideBarWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final index in footerIndices) _buildBottomEntry(index),
+                  ],
+                ),
               ),
-            );
-          }),
+            Expanded(
+              child: SizedBox(
+                height: _kBottomBarHeight,
+                child: Row(
+                  children: [
+                    for (final index in mainIndices)
+                      Expanded(child: _buildBottomEntry(index)),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -320,6 +408,7 @@ class NaviPaneState extends State<NaviPane>
   Widget buildLeft() {
     final value = controller.value;
     final topPadding = MediaQuery.paddingOf(context).top;
+    final bottomPadding = math.max(16.0, MediaQuery.paddingOf(context).bottom);
     final dividerColor = Theme.of(context).colorScheme.outlineVariant;
     const paddingHorizontal = 12.0;
     return Material(
@@ -338,19 +427,19 @@ class NaviPaneState extends State<NaviPane>
                 children: [
                   const SizedBox(height: 16),
                   SizedBox(height: topPadding),
-                  ...List<Widget>.generate(
-                    widget.paneItems.length,
-                    (index) => _SideNaviWidget(
-                      enabled: currentPage == index,
-                      entry: widget.paneItems[index],
-                      showTitle: value == 3,
-                      onTap: () {
-                        updatePage(index);
-                      },
-                      key: ValueKey(index),
+                  Expanded(
+                    child: ListView(
+                      primary: false,
+                      padding: EdgeInsets.zero,
+                      children: [
+                        for (final index in _mainIndices)
+                          _buildSideEntry(index, showTitle: value == 3),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  for (final index in _footerIndices)
+                    _buildSideEntry(index, showTitle: value == 3),
+                  SizedBox(height: bottomPadding),
                 ],
               ),
             ),
@@ -366,6 +455,16 @@ class NaviPaneState extends State<NaviPane>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSideEntry(int index, {required bool showTitle}) {
+    return _SideNaviWidget(
+      enabled: currentPage == _pageIdAt(index),
+      entry: widget.paneItems[index],
+      showTitle: showTitle,
+      onTap: () => updatePage(_pageIdAt(index)),
+      key: ValueKey(_pageIdAt(index)),
     );
   }
 }
@@ -397,14 +496,24 @@ class _SideNaviWidget extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        height: 38,
+        height: 40,
         decoration: BoxDecoration(
           color: enabled ? colorScheme.primaryContainer : null,
           borderRadius: BorderRadius.circular(12),
         ),
         child: showTitle
             ? Row(
-                children: [icon, const SizedBox(width: 12), Text(entry.label)],
+                children: [
+                  icon,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      entry.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               )
             : Align(alignment: Alignment.centerLeft, child: icon),
       ),
