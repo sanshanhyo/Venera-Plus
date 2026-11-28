@@ -205,6 +205,10 @@ jobs:
           architecture: x64
           cache: true
       - run: flutter pub get --enforce-lockfile
+      - name: 准备元数据模块宿主测试运行时
+        run: |
+          python3 .github/scripts/prepare_metadata_test_runtime.py
+          echo "LD_LIBRARY_PATH=$PWD/build/metadata-runtime/native:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: 检查实际网络与可选用户目标
         env:
           CI_METADATA_CONNECTIVITY: 'true'
@@ -213,7 +217,7 @@ jobs:
           JM_BASE_URL: ${{ inputs.jm_base_url || 'https://18comic.vip' }}
           JM_COVER_BASE_URL: ${{ inputs.jm_cover_base_url || 'https://cdn-msp.jmapiproxy1.cc' }}
           METADATA_CONNECTIVITY_REPORT: build/metadata-connectivity/report.json
-        run: flutter test --no-pub --reporter expanded --dart-define=CI_METADATA_CONNECTIVITY=true test/integration/metadata_connectivity.dart
+        run: flutter test --no-pub --reporter expanded --dart-define=CI_METADATA_CONNECTIVITY=true --dart-define=CI_REQUIRE_QUICKJS=true test/integration/metadata_connectivity.dart
       - name: 汇总脱敏连通结果
         if: always()
         run: |

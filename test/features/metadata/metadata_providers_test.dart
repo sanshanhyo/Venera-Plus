@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../support/metadata_module_fixtures.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -6,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
+import 'package:venera_plus/features/metadata/metadata_module.dart';
 import 'package:venera_plus/features/metadata/metadata_providers.dart';
 
 const _ehUrl = 'https://e-hentai.org/g/123/abcdef1234/';
@@ -56,6 +58,7 @@ void main() {
           }),
         ]);
         final api = MetadataProviders(
+          moduleLoader: FixtureMetadataModuleLoader(),
           dio: Dio()..httpClientAdapter = adapter,
           ehApiUri: Uri.parse('https://metadata.example/api/v1'),
         );
@@ -65,7 +68,7 @@ void main() {
           'https://metadata.example/api/v1',
         );
         expect(adapter.requests.single.method, 'POST');
-        expect(adapter.requests.single.data, {
+        expect(jsonDecode(adapter.requests.single.data as String), {
           'method': 'gdata',
           'gidlist': [],
           'namespace': 1,
@@ -101,6 +104,7 @@ void main() {
         ),
       ]);
       final api = MetadataProviders(
+        moduleLoader: FixtureMetadataModuleLoader(),
         dio: Dio()..httpClientAdapter = adapter,
         jmBaseUri: Uri.parse('https://jm.example'),
       );
@@ -167,7 +171,7 @@ void main() {
         );
       }
     });
-  });
+  }, skip: metadataTestRuntimeSkip);
 
   group('explicit metadata references', () {
     final api = MetadataProviders(dio: Dio(), requestInterval: Duration.zero);
@@ -235,6 +239,7 @@ void main() {
 
     test('custom JM origins never silently replace a different input host', () {
       final custom = MetadataProviders(
+        moduleLoader: FixtureMetadataModuleLoader(),
         dio: Dio(),
         jmBaseUri: Uri.parse('https://jm.example.test/'),
         jmCoverBaseUri: Uri.parse('https://images.example.test'),
@@ -334,7 +339,7 @@ void main() {
         final request = adapter.requests.single;
         expect(request.uri.toString(), 'https://api.e-hentai.org/api.php');
         expect(request.method, 'POST');
-        expect(request.data, {
+        expect(jsonDecode(request.data as String), {
           'method': 'gdata',
           'gidlist': [
             [123, 'abcdef1234'],
@@ -376,6 +381,28 @@ void main() {
         expect(result.coverUrl, isNull);
         expect(result.pageCount, isNull);
         expect(result.description, isEmpty);
+      },
+    );
+
+    test(
+      'keeps 18 digit gallery identifiers exact across the JS boundary',
+      () async {
+        const id = '999999999999999999';
+        final adapter = _QueueAdapter([
+          _Reply.json({
+            'gmetadata': [
+              {..._ehEntry(), 'gid': int.parse(id)},
+            ],
+          }),
+        ]);
+        final api = _with(adapter);
+        final result = await api.fetch(
+          api.parseReference('https://e-hentai.org/g/$id/abcdef1234/'),
+        );
+        expect(result.reference.id, id);
+        final request =
+            jsonDecode(adapter.requests.single.data as String) as Map;
+        expect((request['gidlist'] as List).single[0], int.parse(id));
       },
     );
 
@@ -443,7 +470,7 @@ void main() {
         expect(adapter.requests, isEmpty);
       },
     );
-  });
+  }, skip: metadataTestRuntimeSkip);
 
   group('JMComic metadata', () {
     test(
@@ -501,7 +528,83 @@ void main() {
         );
       }
     });
-  });
+  }, skip: metadataTestRuntimeSkip);
+
+  group('module request permissions', () {
+    test(
+      'rejects changed request destinations and bodies before networking',
+      () async {
+        for (final request in [
+          {
+            'method': 'POST',
+            'url': 'https://foreign.example/api.php',
+            'body': '{}',
+          },
+          {'method': 'GET', 'url': 'https://api.e-hentai.org/api.php'},
+          {
+            'method': 'POST',
+            'url': 'https://api.e-hentai.org/api.php',
+            'body':
+                '{"method":"gdata","gidlist":[[999,"abcdef1234"]],"namespace":1}',
+          },
+          {
+            'method': 'POST',
+            'url': 'https://api.e-hentai.org/api.php',
+            'body':
+                '{"method":"gdata","gidlist":[[123,"abcdef1234"]],"namespace":1}',
+            'referer': 'https://foreign.example',
+          },
+        ]) {
+          final adapter = _QueueAdapter([]);
+          final api = MetadataProviders(
+            dio: Dio()..httpClientAdapter = adapter,
+            moduleLoader: _ScriptModuleLoader(request: request),
+            requestInterval: Duration.zero,
+          );
+          await expectLater(
+            api.fetch(api.parseReference(_ehUrl)),
+            throwsA(isA<MetadataProviderException>()),
+          );
+          expect(adapter.requests, isEmpty);
+        }
+      },
+    );
+
+    test(
+      'does not surface arbitrary module errors or pass another source config',
+      () async {
+        final loader = _ScriptModuleLoader(
+          request: {
+            'method': 'POST',
+            'url': 'https://api.e-hentai.org/api.php',
+            'body':
+                '{"method":"gdata","gidlist":[[123,"abcdef1234"]],"namespace":1}',
+          },
+          parse: {'error': 'PRIVATE site response'},
+          rejectJmConfiguration: true,
+        );
+        final adapter = _QueueAdapter([
+          _Reply.json({'unused': true}),
+        ]);
+        final api = MetadataProviders(
+          dio: Dio()..httpClientAdapter = adapter,
+          moduleLoader: loader,
+          requestInterval: Duration.zero,
+        );
+        await expectLater(
+          api.fetch(api.parseReference(_ehUrl)),
+          throwsA(
+            isA<MetadataProviderException>().having(
+              (error) => error.message,
+              'safe error',
+              'Invalid metadata module package.',
+            ),
+          ),
+        );
+        expect(adapter.requests, hasLength(1));
+      },
+    );
+  }, skip: metadataTestRuntimeSkip);
 
   group('metadata transport', () {
     test('does not follow redirects or expose raw server errors', () async {
@@ -570,7 +673,7 @@ void main() {
           await adapter.firstRequestStarted.future.timeout(
             const Duration(seconds: 5),
           );
-          await Future<void>.delayed(Duration.zero);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
           expect(adapter.requests, hasLength(1));
         } finally {
           // Always release the barrier, including when the assertion fails, so
@@ -593,12 +696,16 @@ void main() {
       expect(dio.options.maxRedirects, 0);
       dio.close();
     });
-  });
+  }, skip: metadataTestRuntimeSkip);
 }
 
 MetadataProviders _with(_QueueAdapter adapter) {
   final dio = Dio()..httpClientAdapter = adapter;
-  return MetadataProviders(dio: dio, requestInterval: Duration.zero);
+  return MetadataProviders(
+    dio: dio,
+    moduleLoader: FixtureMetadataModuleLoader(),
+    requestInterval: Duration.zero,
+  );
 }
 
 class _Reply {
@@ -649,4 +756,37 @@ class _QueueAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _ScriptModuleLoader implements MetadataModuleLoader {
+  _ScriptModuleLoader({
+    required this.request,
+    this.parse = const {},
+    this.rejectJmConfiguration = false,
+  });
+
+  final Map<String, Object?> request;
+  final Map<String, Object?> parse;
+  final bool rejectJmConfiguration;
+
+  @override
+  Future<MetadataModule> load(String id) async => MetadataModule(
+    id: id,
+    version: 1,
+    source:
+        """
+      globalThis.MetadataModule = {
+        buildRequest(input) {
+          if ($rejectJmConfiguration && ('jmBaseUrl' in input.config || 'jmCoverBaseUrl' in input.config)) {
+            return {error: 'PRIVATE configuration passed'};
+          }
+          return ${jsonEncode(request)};
+        },
+        parseResponse() { return ${jsonEncode(parse)}; }
+      };
+    """,
+  );
+
+  @override
+  Future<MetadataModule> update(String id) => load(id);
 }

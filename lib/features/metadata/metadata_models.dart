@@ -1,6 +1,21 @@
 import 'dart:convert';
 
-enum MetadataProviderId { ehentai, jmcomic }
+enum MetadataProviderId {
+  ehentai,
+  jmcomic,
+  // Retained so bindings from experimental previews remain readable/removable.
+  piccomic;
+
+  static const available = [ehentai, jmcomic];
+
+  bool get isAvailable => this != piccomic;
+
+  String get displayName => switch (this) {
+    ehentai => 'E-Hentai',
+    jmcomic => 'JMComic',
+    piccomic => 'PicComic',
+  };
+}
 
 class MetadataReference {
   const MetadataReference({

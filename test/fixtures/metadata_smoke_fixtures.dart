@@ -141,7 +141,9 @@ class MetadataSmokeAdapter implements HttpClientAdapter {
     requests.add('${options.method} $uri');
     if (options.method == 'POST' &&
         uri.toString() == 'https://api.e-hentai.org/api.php') {
-      final body = options.data;
+      final body = options.data is String
+          ? jsonDecode(options.data as String)
+          : options.data;
       if (body is! Map ||
           body['method'] != 'gdata' ||
           body['namespace'] != 1 ||

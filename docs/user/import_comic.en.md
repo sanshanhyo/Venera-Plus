@@ -219,11 +219,15 @@ When the user manually binds a Bangumi subject from comic details, that explicit
 
 Bangumi bindings are isolated by library and comic identity. Newly created libraries use independent library IDs. Legacy WebDAV libraries retain their identity derived from the normalized server URL, username, and original remote root path. Changing only a password retains bindings, and comics at the same path in different libraries have separate bindings. Selecting **Finished reading** refreshes both the remote collection and subject totals, then submits episode and volume progress together. Higher remote progress and higher values explicitly entered by the user are retained.
 
-### Complete EH/JM Information After Import
+### Complete EH/JMComic Information After Import
 
-For a local comic, use the item or single-selection menu under `Library` → `Local Comics`. For a WebDAV comic, open the comic details page and choose **Complete information** from its More menu. Enter a complete E-Hentai gallery link or a JM ID/album link, review the fetched details, then confirm to save them.
+For a local comic, use the item or single-selection menu under `Library` → `Local Comics`. For a WebDAV comic, open the comic details page and choose **Complete information** from its More menu. Enter a complete E-Hentai gallery link or a JMComic ID/album link, review the fetched details, then confirm to save them.
 
-Supplemental information is saved on this device and applied to that comic. It is not written to a WebDAV `metadata.json` file. An E-Hentai reference uses the gallery ID and token from its link. On first use, JM website and cover addresses can be adjusted under **JM connection settings**. Automatic matching from local filenames is not available yet.
+Supplemental information is saved on this device and applied to that comic. It is not written to a WebDAV `metadata.json` file. An E-Hentai reference uses the gallery ID and token from its link. JMComic website and cover addresses can be adjusted under **Sources and services → JMComic**, or the comic's **Connection settings**. Automatic matching from local filenames is not available yet.
+
+E-Hentai and JMComic each use an independent JavaScript adapter from the same [GitHub module branch](https://github.com/sanshanhyo/Venera-Plus/tree/metadata-modules/metadata-modules). The first **Fetch information** or **Test connection** downloads only the selected adapter and verifies its API version, immutable commit and SHA-256. Later reads use the local cache. The app controls networking, proxy settings, timeouts and cover downloads.
+
+Choose **Update metadata module** on the corresponding service settings page to install a compatible update. A failed update preserves the installed version. If no module has been downloaded and GitHub cannot be reached, the operation reports a download failure. Existing saved information and cached covers remain available for display, search and removal without downloading a module. This version offers E-Hentai and JMComic for new reads; saved PicComic bindings from experimental previews remain readable and removable.
 
 Cover caching has its own setting. When disabled, the cover is shown without keeping a local copy; when enabled, a copy is saved locally. If cover caching fails, the retrieved text information is still saved and a notice is shown. Removing the supplemental information restores the comic's original title, author, tags, and cover.
 

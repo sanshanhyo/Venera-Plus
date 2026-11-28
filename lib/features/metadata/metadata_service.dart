@@ -11,6 +11,9 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/network/images.dart';
 
 import 'metadata_models.dart';
+import 'metadata_module.dart';
+import 'metadata_module_repository.dart';
+import 'metadata_module_runtime.dart';
 import 'metadata_providers.dart';
 import 'metadata_store.dart';
 
@@ -37,10 +40,14 @@ class MetadataService {
     required this.store,
     Dio? coverDio,
     Dio? connectionDio,
+    MetadataModuleLoader? moduleLoader,
+    MetadataModuleRuntime? moduleRuntime,
     MetadataGateway Function(Uri, Uri)? gatewayFactory,
   }) : _gateway = gateway,
        _coverDio = coverDio ?? createMetadataDio(),
        _connectionDio = connectionDio,
+       _moduleLoader = moduleLoader,
+       _moduleRuntime = moduleRuntime ?? const MetadataModuleRuntime(),
        _gatewayFactory = gatewayFactory;
 
   static MetadataService? _instance;
@@ -62,8 +69,16 @@ class MetadataService {
       final eh = store.preference('ehApiUrl');
       final base = store.preference('jmBaseUrl');
       final cover = store.preference('jmCoverBaseUrl');
+      final modules = MetadataModuleRepository(
+        directory: Directory(
+          '${File(store.databasePath).parent.path}/metadata_modules',
+        ),
+        dio: createMetadataDio(),
+      );
       _instance = MetadataService.withDependencies(
+        moduleLoader: modules,
         gateway: MetadataProviders(
+          moduleLoader: modules,
           ehApiUri: eh == null ? null : Uri.tryParse(eh),
           jmBaseUri: base == null ? null : Uri.tryParse(base),
           jmCoverBaseUri: cover == null ? null : Uri.tryParse(cover),
@@ -79,6 +94,16 @@ class MetadataService {
   final Dio _coverDio;
   final MetadataGateway Function(Uri, Uri)? _gatewayFactory;
   final Dio? _connectionDio;
+  MetadataModuleLoader? _moduleLoader;
+  final MetadataModuleRuntime _moduleRuntime;
+
+  MetadataModuleLoader get _modules =>
+      _moduleLoader ??= MetadataModuleRepository(
+        directory: Directory(
+          '${File(store.databasePath).parent.path}/metadata_modules',
+        ),
+        dio: createMetadataDio(),
+      );
   Future<void> _writes = Future<void>.value();
   int _coverSequence = 0;
 
@@ -97,7 +122,13 @@ class MetadataService {
 
   MetadataGateway _configuredGateway(Uri eh, Uri base, Uri cover) =>
       _gatewayFactory?.call(base, cover) ??
-      MetadataProviders(ehApiUri: eh, jmBaseUri: base, jmCoverBaseUri: cover);
+      MetadataProviders(
+        ehApiUri: eh,
+        jmBaseUri: base,
+        jmCoverBaseUri: cover,
+        moduleLoader: _modules,
+        moduleRuntime: _moduleRuntime,
+      );
 
   Future<void> configureEh({String? apiUrl}) => _serialize(() async {
     final uri = MetadataProviders.normalizeEhApiUrl(apiUrl ?? '');
@@ -128,12 +159,27 @@ class MetadataService {
     try {
       await MetadataProviders(
         dio: dio,
+        moduleLoader: _modules,
+        moduleRuntime: _moduleRuntime,
         ehApiUri: eh,
         jmBaseUri: base,
         jmCoverBaseUri: cover,
       ).testConnection(provider);
     } finally {
       if (_connectionDio == null) dio.close(force: true);
+    }
+  }
+
+  Future<void> updateModule(MetadataProviderId provider) async {
+    if (!provider.isAvailable) {
+      throw const MetadataProviderException(
+        'This saved metadata source is no longer available.',
+      );
+    }
+    try {
+      await _modules.update(provider.name);
+    } on MetadataModuleException catch (error) {
+      throw MetadataProviderException(error.message);
     }
   }
 

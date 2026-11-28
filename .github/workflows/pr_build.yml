@@ -208,6 +208,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "QuickJS、原生 ZIP64 与原版备份恢复测试执行失败，退出码：$LASTEXITCODE"
           }
+          flutter test --no-pub --reporter=expanded `
+            --dart-define=CI_REQUIRE_QUICKJS=true `
+            test/features/metadata `
+            test/integration/metadata_connectivity_report_test.dart
+          if ($LASTEXITCODE -ne 0) {
+              throw "元数据模块原生测试执行失败，退出码：$LASTEXITCODE"
+          }
       - name: 验证 rhttp 取消后的迟到回调
         shell: pwsh
         run: |

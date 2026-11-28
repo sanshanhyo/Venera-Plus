@@ -58,6 +58,32 @@ void main() {
     expect(service.jmCoverBaseUrl, 'https://cover.example');
   });
 
+  testWidgets(
+    'updating a module leaves draft settings unsaved and reports failures',
+    (tester) async {
+      final service = _Service();
+      await _pump(tester, service, MetadataProviderId.ehentai);
+      await tester.enterText(
+        find.byKey(const Key('metadata-service-address')),
+        'https://draft.example/api.php',
+      );
+      await _tap(tester, 'metadata-service-update-module');
+      expect(service.updates, [MetadataProviderId.ehentai]);
+      expect(service.saves, 0);
+      expect(service.ehApiUrl, 'https://api.e-hentai.org/api.php');
+      expect(find.text('Metadata module updated'), findsOneWidget);
+      service.updateError = Exception(
+        'Metadata module download failed. Please try again.',
+      );
+      await _tap(tester, 'metadata-service-update-module');
+      expect(
+        find.text('Metadata module download failed. Please try again.'),
+        findsOneWidget,
+      );
+      expect(service.saves, 0);
+    },
+  );
+
   testWidgets('test failure is visible and pending tests disable edits', (
     tester,
   ) async {
@@ -130,8 +156,16 @@ class _Service implements MetadataService {
   @override
   String jmCoverBaseUrl = 'https://images.example';
   int saves = 0;
+  final updates = <MetadataProviderId>[];
+  Object? updateError;
   final tests = <List<Object?>>[];
   Completer<void>? pending;
+
+  @override
+  Future<void> updateModule(MetadataProviderId provider) async {
+    updates.add(provider);
+    if (updateError != null) throw updateError!;
+  }
 
   @override
   Future<void> configureEh({String? apiUrl}) async {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../support/metadata_module_fixtures.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -599,6 +600,30 @@ void main() {
   );
 
   test(
+    'legacy PicComic metadata and cached covers remain readable without a module',
+    () async {
+      final result = MetadataResult.fromJson({
+        ..._result().toJson(),
+        'reference': {
+          'provider': 'piccomic',
+          'id': '0123456789abcdef01234567',
+          'sourceUrl': 'pika://comic/0123456789abcdef01234567/',
+        },
+      });
+      final binding = (await service.save(
+        sourceKey: 'local',
+        comicId: 'legacy',
+        result: result,
+        cacheCover: false,
+      )).binding;
+      expect(binding.result.reference.provider, MetadataProviderId.piccomic);
+      expect(service.find('local', 'legacy')!.result.title, 'Sample title');
+      await service.remove('local', 'legacy');
+      expect(service.find('local', 'legacy'), isNull);
+    },
+  );
+
+  test(
     'EH API configuration persists, validates and resets to default',
     () async {
       await service.configureEh(
@@ -630,6 +655,7 @@ void main() {
         gateway: _Gateway(),
         store: store,
         connectionDio: dio,
+        moduleLoader: FixtureMetadataModuleLoader(),
       );
       adapter.respond = (_) => ResponseBody.fromString(
         '{"error":"gdata request needs a gidlist"}',
@@ -655,6 +681,7 @@ void main() {
       expect(store.preference('jmBaseUrl'), isNull);
       expect(store.preference('jmCoverBaseUrl'), isNull);
     },
+    skip: metadataTestRuntimeSkip,
   );
 
   test(

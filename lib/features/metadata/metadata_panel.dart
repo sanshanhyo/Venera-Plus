@@ -86,7 +86,9 @@ class _MetadataPanelState extends State<MetadataPanel> {
     }
     final binding = _binding;
     _result = binding?.result;
-    _provider = binding?.result.reference.provider ?? _provider;
+    _provider = binding?.result.reference.provider.isAvailable == true
+        ? binding!.result.reference.provider
+        : _provider;
     _cacheCover = binding?.cacheCover ?? false;
     if (_available && binding != null && binding.result.coverUrl != null) {
       _cover = _service.loadBindingCover(binding);
@@ -327,11 +329,7 @@ class _MetadataPanelState extends State<MetadataPanel> {
             const SizedBox(height: 16),
             Text(
               'Saved source: @source'.tlParams({
-                'source':
-                    _binding!.result.reference.provider ==
-                        MetadataProviderId.ehentai
-                    ? 'E-Hentai'
-                    : 'JMComic',
+                'source': _binding!.result.reference.provider.displayName,
               }),
             ),
             Text(

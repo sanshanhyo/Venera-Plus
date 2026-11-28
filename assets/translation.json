@@ -1,5 +1,13 @@
 {
   "zh_CN": {
+    "Metadata module download failed. Please try again.": "元数据模块下载失败，请重试。",
+    "Invalid metadata module package.": "元数据模块无效或校验失败。",
+    "Metadata module requires a newer app version.": "此元数据模块需要更新版本的应用。",
+    "Metadata module could not run.": "无法运行元数据模块，请尝试更新模块。",
+    "Metadata module updated": "元数据模块已更新",
+    "Update metadata module": "更新元数据模块",
+    "The module is downloaded and verified on first use, then loaded from this device. Updating keeps the installed version if the download fails.": "首次使用会下载并校验对应模块，之后使用本机缓存。更新下载失败时保留已安装版本。",
+    "This saved metadata source is no longer available.": "此已保存的信息来源不再提供读取功能。",
     "New subfolder": "新建子收藏夹",
     "Sort subfolders": "子收藏夹排序",
     "Move folder": "移动收藏夹",
@@ -1486,6 +1494,14 @@
     "Use an E-Hentai gallery link, a JMComic ID, or the configured JMComic album URL.": "请使用 E-Hentai 画廊链接、JMComic 编号或已配置网站的 JMComic 漫画链接。"
   },
   "zh_TW": {
+    "Metadata module download failed. Please try again.": "中繼資料模組下載失敗，請重試。",
+    "Invalid metadata module package.": "中繼資料模組無效或校驗失敗。",
+    "Metadata module requires a newer app version.": "此中繼資料模組需要更新版本的應用程式。",
+    "Metadata module could not run.": "無法執行中繼資料模組，請嘗試更新模組。",
+    "Metadata module updated": "中繼資料模組已更新",
+    "Update metadata module": "更新中繼資料模組",
+    "The module is downloaded and verified on first use, then loaded from this device. Updating keeps the installed version if the download fails.": "首次使用會下載並校驗對應模組，之後使用本機快取。更新下載失敗時保留已安裝版本。",
+    "This saved metadata source is no longer available.": "此已儲存的資訊來源不再提供讀取功能。",
     "New subfolder": "新增子收藏夾",
     "Sort subfolders": "排序子收藏夾",
     "Move folder": "移動收藏夾",

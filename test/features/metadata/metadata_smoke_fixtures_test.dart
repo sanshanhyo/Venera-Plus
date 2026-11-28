@@ -1,4 +1,5 @@
 import 'dart:io';
+import '../../support/metadata_module_fixtures.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,7 @@ void main() {
     () async {
       final adapter = MetadataSmokeAdapter();
       final providers = MetadataProviders(
+        moduleLoader: FixtureMetadataModuleLoader(),
         dio: Dio()..httpClientAdapter = adapter,
         jmBaseUri: Uri.parse(smokeJmBaseUrl),
         jmCoverBaseUri: Uri.parse(smokeJmCoverBaseUrl),
@@ -51,6 +53,7 @@ void main() {
         expect(decoded.height, 440);
       }
     },
+    skip: metadataTestRuntimeSkip,
   );
 
   test(
@@ -69,6 +72,7 @@ void main() {
         final injected = MetadataService.withDependencies(
           store: MetadataStore.app,
           gateway: MetadataProviders(
+            moduleLoader: FixtureMetadataModuleLoader(),
             dio: Dio()..httpClientAdapter = adapter,
             requestInterval: Duration.zero,
           ),
@@ -94,5 +98,6 @@ void main() {
         temporary.deleteSync(recursive: true);
       }
     },
+    skip: metadataTestRuntimeSkip,
   );
 }

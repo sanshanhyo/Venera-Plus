@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../support/metadata_module_fixtures.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -317,6 +318,7 @@ void main() {
 
         Dio fixtureDio() => Dio()..httpClientAdapter = adapter;
         MetadataProviders gateway(Uri base, Uri cover) => MetadataProviders(
+          moduleLoader: FixtureMetadataModuleLoader(),
           dio: fixtureDio(),
           jmBaseUri: base,
           jmCoverBaseUri: cover,

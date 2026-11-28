@@ -5,9 +5,31 @@ set -u
 artifact_dir=build/metadata-smoke-artifacts
 mkdir -p "$artifact_dir" || exit $?
 
+module_defines=$(mktemp) || exit $?
+trap 'rm -f "$module_defines"' EXIT
+python3 - "$module_defines" <<'PYMODULES'
+import base64
+import json
+from pathlib import Path
+import sys
+
+values = {
+    'METADATA_TEST_' + key.upper() + '_MODULE': base64.b64encode(
+        Path('metadata-modules', key + '.js').read_bytes()
+    ).decode('ascii')
+    for key in ('ehentai', 'jmcomic')
+}
+Path(sys.argv[1]).write_text(json.dumps(values), encoding='utf-8')
+PYMODULES
+module_result=$?
+if [ "$module_result" -ne 0 ]; then
+  exit "$module_result"
+fi
+
 flutter drive \
   --driver=test/driver/metadata_smoke_driver.dart \
   --target=test/integration/metadata_smoke.dart \
+  --dart-define-from-file="$module_defines" \
   -d emulator-5554 \
   --dart-define=CI_NATIVE_SMOKE=true
 smoke_result=$?
