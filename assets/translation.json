@@ -1,5 +1,14 @@
 {
   "zh_CN": {
+    "Please install this metadata plugin first.": "请先安装此元数据插件。",
+    "Metadata plugin could not be removed. Please try again.": "无法移除元数据插件，请重试。",
+    "Add metadata plugin": "添加元数据插件",
+    "Plugins are downloaded from the GitHub repository below and verified before installation.": "插件从下方 GitHub 仓库下载，安装前会校验完整性。",
+    "Install a metadata plugin to fetch information.": "请先安装元数据插件，再读取信息。",
+    "Remove plugin": "移除插件",
+    "The installed plugin is loaded from this device. Updating keeps the installed version if the download fails.": "已安装的插件从本机加载，更新失败时保留原版本。",
+    "Version @version": "版本 @version",
+    "Install": "安装",
     "Metadata module download failed. Please try again.": "元数据模块下载失败，请重试。",
     "Invalid metadata module package.": "元数据模块无效或校验失败。",
     "Metadata module requires a newer app version.": "此元数据模块需要更新版本的应用。",
@@ -1494,6 +1503,15 @@
     "Use an E-Hentai gallery link, a JMComic ID, or the configured JMComic album URL.": "请使用 E-Hentai 画廊链接、JMComic 编号或已配置网站的 JMComic 漫画链接。"
   },
   "zh_TW": {
+    "Please install this metadata plugin first.": "請先安裝此中繼資料外掛。",
+    "Metadata plugin could not be removed. Please try again.": "無法移除中繼資料外掛，請重試。",
+    "Add metadata plugin": "新增中繼資料外掛",
+    "Plugins are downloaded from the GitHub repository below and verified before installation.": "外掛從下方 GitHub 儲存庫下載，安裝前會校驗完整性。",
+    "Install a metadata plugin to fetch information.": "請先安裝中繼資料外掛，再讀取資訊。",
+    "Remove plugin": "移除外掛",
+    "The installed plugin is loaded from this device. Updating keeps the installed version if the download fails.": "已安裝的外掛從本機載入，更新失敗時保留原版本。",
+    "Version @version": "版本 @version",
+    "Install": "安裝",
     "Metadata module download failed. Please try again.": "中繼資料模組下載失敗，請重試。",
     "Invalid metadata module package.": "中繼資料模組無效或校驗失敗。",
     "Metadata module requires a newer app version.": "此中繼資料模組需要更新版本的應用程式。",

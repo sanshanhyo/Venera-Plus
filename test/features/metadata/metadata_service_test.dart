@@ -12,6 +12,7 @@ import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/local_comics/import_export/comic_export.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
+import 'package:venera_plus/features/metadata/metadata_module.dart';
 import 'package:venera_plus/features/metadata/metadata_providers.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
 import 'package:venera_plus/features/metadata/metadata_store.dart';
@@ -180,12 +181,16 @@ void main() {
   late _Adapter adapter;
   late Uint8List png;
 
-  MetadataService makeService(MetadataStore target) {
+  MetadataService makeService(
+    MetadataStore target, {
+    MetadataModuleLoader? moduleLoader,
+  }) {
     final dio = Dio()..httpClientAdapter = adapter;
     return MetadataService.withDependencies(
       gateway: _Gateway(),
       store: target,
       coverDio: dio,
+      moduleLoader: moduleLoader,
       gatewayFactory: (_, _) => _Gateway(),
     );
   }
@@ -222,6 +227,86 @@ void main() {
     MetadataStore.resetForTesting();
     if (temporary.existsSync()) temporary.deleteSync(recursive: true);
   });
+
+  test(
+    'uninstalled plugins cannot make connection or metadata requests',
+    () async {
+      final modules = FixtureMetadataModuleLoader(installedIds: []);
+      final dio = Dio()..httpClientAdapter = adapter;
+      service = MetadataService.withDependencies(
+        gateway: MetadataProviders(dio: dio, moduleLoader: modules),
+        store: store,
+        connectionDio: dio,
+        moduleLoader: modules,
+      );
+      await expectLater(
+        service.fetch(
+          _reference.sourceUrl,
+          provider: MetadataProviderId.ehentai,
+        ),
+        throwsA(isA<MetadataProviderException>()),
+      );
+      await expectLater(
+        service.testConnection(MetadataProviderId.jmcomic),
+        throwsA(isA<MetadataProviderException>()),
+      );
+      expect(adapter.requests, isEmpty);
+      expect(await service.installedModuleProviders(), isEmpty);
+    },
+  );
+
+  test(
+    'plugin installation and removal preserve saved metadata and covers',
+    () async {
+      final modules = FixtureMetadataModuleLoader(installedIds: []);
+      service = makeService(store, moduleLoader: modules);
+      var changes = 0;
+      service.moduleChanges.addListener(() => changes++);
+      expect((await service.availableModules()).map((item) => item.id), [
+        'ehentai',
+        'jmcomic',
+      ]);
+      expect(await service.installedModuleProviders(), isEmpty);
+      expect(changes, 0);
+      expect(await service.installModule(MetadataProviderId.ehentai), 1);
+      expect(await service.installedModuleProviders(), {
+        MetadataProviderId.ehentai,
+      });
+      expect(changes, 1);
+      await service.configureEh(apiUrl: 'https://metadata.example/api.php');
+      final saved = await service.save(
+        sourceKey: 'local',
+        comicId: 'saved',
+        result: _result(coverUrl: 'https://covers.example/sample.png'),
+        cacheCover: true,
+      );
+      final coverPath = store.coverFile(saved.binding.coverPath!);
+      expect(coverPath.existsSync(), isTrue);
+      expect(adapter.requests, hasLength(1));
+
+      await service.uninstallModule(MetadataProviderId.ehentai);
+      expect(changes, 2);
+      expect(await service.installedModuleProviders(), isEmpty);
+      expect(service.ehApiUrl, 'https://metadata.example/api.php');
+      expect(service.find('local', 'saved')!.result.title, 'Sample title');
+      expect(await service.loadBindingCover(saved.binding), png);
+      expect(coverPath.existsSync(), isTrue);
+      expect(adapter.requests, hasLength(1));
+
+      store.dispose();
+      store = MetadataStore(
+        databasePath: '${App.dataPath}/metadata_overrides.db',
+        coverDirectory: '${App.dataPath}/metadata_covers',
+      );
+      service = makeService(store, moduleLoader: modules);
+      final reopened = service.find('local', 'saved')!;
+      expect(reopened.result.title, 'Sample title');
+      expect(await service.loadBindingCover(reopened), png);
+      expect(await service.installedModuleProviders(), isEmpty);
+      await service.remove('local', 'saved');
+      expect(service.find('local', 'saved'), isNull);
+    },
+  );
 
   test(
     'metadata persists across reopen and preserves reading and Bangumi identity',

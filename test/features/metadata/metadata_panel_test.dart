@@ -38,6 +38,21 @@ void main() {
     expect(supportsMetadataCompletion('unrelated-online-source'), isFalse);
   });
 
+  testWidgets(
+    'uninstalled plugins keep saved information and removal available',
+    (tester) async {
+      final service = _Service()
+        ..binding = _binding()
+        ..installed = {};
+      await _pumpPanel(tester, service);
+      expect(find.byKey(const Key('metadata-provider')), findsNothing);
+      expect(find.byKey(const Key('metadata-add-plugin')), findsOneWidget);
+      expect(find.text('Test comic'), findsOneWidget);
+      expect(find.byKey(const Key('metadata-remove')), findsOneWidget);
+      expect(service.requests, isEmpty);
+    },
+  );
+
   testWidgets('empty reference does not request or save information', (
     tester,
   ) async {
@@ -155,6 +170,24 @@ void main() {
     expect(service.providers, [MetadataProviderId.jmcomic]);
     expect(service.configurations, hasLength(1));
   });
+
+  testWidgets(
+    'removing the current plugin preserves the saved preview on return',
+    (tester) async {
+      final service = _Service()..binding = _binding(cached: true);
+      await _pumpPanel(tester, service);
+      await _tap(tester, 'metadata-connection-settings');
+      await _tap(tester, 'metadata-service-uninstall-module');
+      expect(find.byType(MetadataConnectionSettingsPage), findsNothing);
+      expect(find.text('Test comic'), findsOneWidget);
+      expect(find.text('Test artist'), findsOneWidget);
+      expect(find.text('adventure, color'), findsOneWidget);
+      expect(find.text('Cover cached locally'), findsOneWidget);
+      expect(find.byKey(const Key('metadata-remove')), findsOneWidget);
+      expect(service.binding, isNotNull);
+      expect(service.installed, isNot(contains(MetadataProviderId.jmcomic)));
+    },
+  );
 
   testWidgets('fetch error stays visible without a savable result', (
     tester,
@@ -338,6 +371,18 @@ Future<void> _tap(WidgetTester tester, String key) async {
 }
 
 class _Service implements MetadataService {
+  final changes = ChangeNotifier();
+  Set<MetadataProviderId> installed = MetadataProviderId.available.toSet();
+  @override
+  Listenable get moduleChanges => changes;
+  @override
+  Future<Set<MetadataProviderId>> installedModuleProviders() async => installed;
+  @override
+  Future<void> uninstallModule(MetadataProviderId provider) async {
+    installed = {...installed}..remove(provider);
+    changes.notifyListeners();
+  }
+
   MetadataBinding? binding;
   Object? fetchError;
   Object? findError;

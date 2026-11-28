@@ -770,6 +770,21 @@ class _ScriptModuleLoader implements MetadataModuleLoader {
   final bool rejectJmConfiguration;
 
   @override
+  Future<List<MetadataModuleCatalogItem>> catalog() async => const [
+    MetadataModuleCatalogItem(id: 'ehentai', version: 1),
+    MetadataModuleCatalogItem(id: 'jmcomic', version: 1),
+  ];
+
+  @override
+  Future<List<MetadataModule>> installed() async => [
+    await load('ehentai'),
+    await load('jmcomic'),
+  ];
+
+  @override
+  Future<MetadataModule> install(String id) => load(id);
+
+  @override
   Future<MetadataModule> load(String id) async => MetadataModule(
     id: id,
     version: 1,
@@ -789,4 +804,7 @@ class _ScriptModuleLoader implements MetadataModuleLoader {
 
   @override
   Future<MetadataModule> update(String id) => load(id);
+
+  @override
+  Future<void> uninstall(String id) async {}
 }

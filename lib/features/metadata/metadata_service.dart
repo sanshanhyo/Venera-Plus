@@ -96,6 +96,9 @@ class MetadataService {
   final Dio? _connectionDio;
   MetadataModuleLoader? _moduleLoader;
   final MetadataModuleRuntime _moduleRuntime;
+  final _moduleChanges = ValueNotifier<int>(0);
+
+  Listenable get moduleChanges => _moduleChanges;
 
   MetadataModuleLoader get _modules =>
       _moduleLoader ??= MetadataModuleRepository(
@@ -171,15 +174,56 @@ class MetadataService {
   }
 
   Future<void> updateModule(MetadataProviderId provider) async {
+    _requireModuleProvider(provider);
+    try {
+      await _modules.update(provider.name);
+      _moduleChanges.value++;
+    } on MetadataModuleException catch (error) {
+      throw MetadataProviderException(error.message);
+    }
+  }
+
+  Future<List<MetadataModuleCatalogItem>> availableModules() async {
+    try {
+      return await _modules.catalog();
+    } on MetadataModuleException catch (error) {
+      throw MetadataProviderException(error.message);
+    }
+  }
+
+  /// Only reads installed, verified scripts. Opening settings never downloads.
+  Future<Set<MetadataProviderId>> installedModuleProviders() async => {
+    for (final module in await _modules.installed())
+      for (final provider in MetadataProviderId.available)
+        if (provider.name == module.id) provider,
+  };
+
+  Future<int> installModule(MetadataProviderId provider) async {
+    _requireModuleProvider(provider);
+    try {
+      final module = await _modules.install(provider.name);
+      _moduleChanges.value++;
+      return module.version;
+    } on MetadataModuleException catch (error) {
+      throw MetadataProviderException(error.message);
+    }
+  }
+
+  Future<void> uninstallModule(MetadataProviderId provider) async {
+    _requireModuleProvider(provider);
+    try {
+      await _modules.uninstall(provider.name);
+      _moduleChanges.value++;
+    } on MetadataModuleException catch (error) {
+      throw MetadataProviderException(error.message);
+    }
+  }
+
+  static void _requireModuleProvider(MetadataProviderId provider) {
     if (!provider.isAvailable) {
       throw const MetadataProviderException(
         'This saved metadata source is no longer available.',
       );
-    }
-    try {
-      await _modules.update(provider.name);
-    } on MetadataModuleException catch (error) {
-      throw MetadataProviderException(error.message);
     }
   }
 

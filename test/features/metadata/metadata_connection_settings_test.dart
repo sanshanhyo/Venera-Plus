@@ -84,6 +84,27 @@ void main() {
     },
   );
 
+  testWidgets('removing a plugin delegates only its installation', (
+    tester,
+  ) async {
+    final service = _Service();
+    var changes = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MetadataConnectionSettingsPage(
+          provider: MetadataProviderId.ehentai,
+          service: service,
+          onChanged: () => changes++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'metadata-service-uninstall-module');
+    expect(changes, 0);
+    expect(service.removed, [MetadataProviderId.ehentai]);
+    expect(service.saves, 0);
+  });
+
   testWidgets('test failure is visible and pending tests disable edits', (
     tester,
   ) async {
@@ -156,6 +177,12 @@ class _Service implements MetadataService {
   @override
   String jmCoverBaseUrl = 'https://images.example';
   int saves = 0;
+  final removed = <MetadataProviderId>[];
+  @override
+  Future<void> uninstallModule(MetadataProviderId provider) async {
+    removed.add(provider);
+  }
+
   final updates = <MetadataProviderId>[];
   Object? updateError;
   final tests = <List<Object?>>[];

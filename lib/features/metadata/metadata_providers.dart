@@ -300,7 +300,7 @@ class MetadataProviders implements MetadataGateway {
     }
   }
 
-  /// Tests the endpoint using the provider's cached or newly downloaded module.
+  /// Tests the endpoint using an explicitly installed provider module.
   Future<void> testConnection(MetadataProviderId provider) async {
     final result = await _runModule(provider, operation: 'probe');
     if (result.length != 1 || result['connected'] != true) {

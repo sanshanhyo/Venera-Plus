@@ -50,7 +50,52 @@ void main() {
   );
 
   test(
-    'first use downloads only selected immutable script and caches it',
+    'catalog downloads only the index and never installs a script',
+    () async {
+      final adapter = _Adapter([
+        _Reply(_index([_entry(), _entry(id: 'jmcomic', version: 2)])),
+      ]);
+      final loader = repository(adapter);
+      final items = await loader.catalog();
+      expect(items.map((item) => (item.id, item.version)), [
+        ('ehentai', 1),
+        ('jmcomic', 2),
+      ]);
+      expect(adapter.requests.single.uri, MetadataModuleRepository.indexUri);
+      expect(await loader.installed(), isEmpty);
+      expect(directory.listSync(), isEmpty);
+    },
+  );
+
+  test(
+    'uninstalled reads and updates stay local and require installation',
+    () async {
+      final adapter = _Adapter([]);
+      final loader = repository(adapter);
+      for (final id in ['ehentai', 'jmcomic']) {
+        await expectLater(
+          loader.load(id),
+          throwsA(
+            isA<MetadataModuleException>().having(
+              (error) => error.message,
+              'message',
+              'Please install this metadata plugin first.',
+            ),
+          ),
+        );
+        await expectLater(
+          loader.update(id),
+          throwsA(isA<MetadataModuleException>()),
+        );
+      }
+      expect(await loader.installed(), isEmpty);
+      expect(adapter.requests, isEmpty);
+      expect(directory.listSync(), isEmpty);
+    },
+  );
+
+  test(
+    'explicit installation downloads one immutable script and caches it',
     () async {
       final adapter = _Adapter([
         _Reply(_index([_entry(), _entry(id: 'jmcomic')])),
@@ -58,7 +103,7 @@ void main() {
       ]);
       var validations = 0;
       final loader = repository(adapter, validator: (_) => validations++);
-      final module = await loader.load('ehentai');
+      final module = await loader.install('ehentai');
       expect(module.source, _source);
       expect(module.version, 1);
       expect(validations, 1);
@@ -73,6 +118,7 @@ void main() {
         isTrue,
       );
       expect(await loader.load('ehentai'), same(module));
+      expect(await loader.install('ehentai'), same(module));
       expect(adapter.requests, hasLength(2));
       final offline = _Adapter([]);
       expect((await repository(offline).load('ehentai')).source, _source);
@@ -81,21 +127,72 @@ void main() {
     },
   );
 
-  test('simultaneous first use shares the download', () async {
+  test('simultaneous installation shares the download', () async {
     final gate = Completer<void>();
     final adapter = _Adapter([
       _Reply(_index([_entry()])),
       const _Reply(_source),
     ], gate: gate.future);
     final loader = repository(adapter);
-    final first = loader.load('ehentai');
-    final second = loader.load('ehentai');
+    final first = loader.install('ehentai');
+    final second = loader.install('ehentai');
     await adapter.started.future;
     gate.complete();
     final results = await Future.wait([first, second]);
     expect(results[0], same(results[1]));
     expect(adapter.requests, hasLength(2));
   });
+
+  test(
+    'installed plugins reopen offline and uninstall independently',
+    () async {
+      final adapter = _Adapter([
+        _Reply(_index([_entry(), _entry(id: 'jmcomic')])),
+        const _Reply(_source),
+        _Reply(_index([_entry(), _entry(id: 'jmcomic')])),
+        const _Reply(_source),
+      ]);
+      final loader = repository(adapter);
+      await loader.install('ehentai');
+      await loader.install('jmcomic');
+      final offline = _Adapter([]);
+      final reopened = repository(offline);
+      expect((await reopened.installed()).map((module) => module.id), [
+        'ehentai',
+        'jmcomic',
+      ]);
+      expect((await reopened.load('ehentai')).version, 1);
+      await reopened.uninstall('ehentai');
+      expect((await reopened.installed()).single.id, 'jmcomic');
+      await expectLater(
+        reopened.load('ehentai'),
+        throwsA(isA<MetadataModuleException>()),
+      );
+      expect((await reopened.load('jmcomic')).version, 1);
+      expect(await File('${directory.path}/ehentai.json').exists(), isFalse);
+      expect(offline.requests, isEmpty);
+    },
+  );
+
+  test(
+    'uninstall waits for an in-flight installation before removing it',
+    () async {
+      final gate = Completer<void>();
+      final adapter = _Adapter([
+        _Reply(_index([_entry()])),
+        const _Reply(_source),
+      ], gate: gate.future);
+      final loader = repository(adapter);
+      final installation = loader.install('ehentai');
+      await adapter.started.future;
+      final removal = loader.uninstall('ehentai');
+      gate.complete();
+      await installation;
+      await removal;
+      expect(await loader.installed(), isEmpty);
+      expect(directory.listSync(), isEmpty);
+    },
+  );
 
   test('checksum and invalid source never replace a verified cache', () async {
     final first = _Adapter([
@@ -109,7 +206,7 @@ void main() {
         if (rejectSource) throw const FormatException('Downloaded response');
       },
     );
-    final original = await loader.load('ehentai');
+    final original = await loader.install('ehentai');
     final originalBytes = await File(
       '${directory.path}/ehentai.json',
     ).readAsBytes();
@@ -151,7 +248,7 @@ void main() {
       const _Reply(_source),
     ]);
     final loader = repository(adapter);
-    await loader.load('ehentai');
+    await loader.install('ehentai');
     for (final entry in [
       _entry(version: 1),
       _entry(version: 2, source: 'changed'),
@@ -174,7 +271,7 @@ void main() {
         const _Reply(_source),
       ]);
       final loader = repository(adapter);
-      final first = await loader.load('ehentai');
+      final first = await loader.install('ehentai');
       const next = '$_source\n// version two';
       final gate = Completer<void>();
       adapter.gate = gate.future;
@@ -220,7 +317,7 @@ void main() {
       for (final reply in cases) {
         final adapter = _Adapter([reply]);
         await expectLater(
-          repository(adapter).load('ehentai'),
+          repository(adapter).install('ehentai'),
           throwsA(isA<MetadataModuleException>()),
         );
         expect(adapter.requests, hasLength(1));
@@ -230,13 +327,14 @@ void main() {
   );
 
   test(
-    'tampered disk cache is repaired and failed download does not create a file',
+    'tampered cache needs explicit reinstallation and failures leave no file',
     () async {
       final adapter = _Adapter([
         _Reply(_index([_entry()])),
         const _Reply(_source),
       ]);
-      await repository(adapter).load('ehentai');
+      final installed = repository(adapter);
+      await installed.install('ehentai');
       final cache = File('${directory.path}/ehentai.json');
       final value =
           jsonDecode(await cache.readAsString()) as Map<String, dynamic>;
@@ -246,13 +344,19 @@ void main() {
         _Reply(_index([_entry()])),
         const _Reply(_source),
       ]);
-      expect((await repository(fresh).load('ehentai')).source, _source);
+      await expectLater(
+        installed.load('ehentai'),
+        throwsA(isA<MetadataModuleException>()),
+      );
+      expect(await installed.installed(), isEmpty);
+      expect(fresh.requests, isEmpty);
+      expect((await repository(fresh).install('ehentai')).source, _source);
       expect(fresh.requests, hasLength(2));
       final failure = _Adapter([
         const _Reply('private server text', status: 503),
       ]);
       await expectLater(
-        repository(failure).load('jmcomic'),
+        repository(failure).install('jmcomic'),
         throwsA(
           isA<MetadataModuleException>().having(
             (error) => error.message,

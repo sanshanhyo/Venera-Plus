@@ -58,7 +58,11 @@ class _MetadataConnectionSettingsPageState
     super.dispose();
   }
 
-  Future<void> _run({required bool save, bool update = false}) async {
+  Future<void> _run({
+    required bool save,
+    bool update = false,
+    bool uninstall = false,
+  }) async {
     if (_busy || !_available) return;
     FocusScope.of(context).unfocus();
     setState(() {
@@ -66,7 +70,11 @@ class _MetadataConnectionSettingsPageState
       _status = null;
     });
     try {
-      if (update) {
+      if (uninstall) {
+        await _service.uninstallModule(widget.provider);
+        if (mounted) Navigator.of(context).pop();
+        return;
+      } else if (update) {
         await _service.updateModule(widget.provider);
       } else if (save) {
         if (_isEh) {
@@ -169,7 +177,7 @@ class _MetadataConnectionSettingsPageState
           ),
           const SizedBox(height: 12),
           Text(
-            'The module is downloaded and verified on first use, then loaded from this device. Updating keeps the installed version if the download fails.'
+            'The installed plugin is loaded from this device. Updating keeps the installed version if the download fails.'
                 .tl,
           ),
           const SizedBox(height: 16),
@@ -192,6 +200,13 @@ class _MetadataConnectionSettingsPageState
             key: const Key('metadata-service-save'),
             onPressed: _available && !_busy ? () => _run(save: true) : null,
             child: Text('Save'.tl),
+          ),
+          TextButton(
+            key: const Key('metadata-service-uninstall-module'),
+            onPressed: _available && !_busy
+                ? () => _run(save: false, uninstall: true)
+                : null,
+            child: Text('Remove plugin'.tl),
           ),
           if (_busy)
             const Padding(

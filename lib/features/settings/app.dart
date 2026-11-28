@@ -14,6 +14,8 @@ import 'package:venera_plus/features/cloud_home/cloud_home_settings_view.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
+import 'package:venera_plus/features/metadata/metadata_service.dart';
+import 'package:venera_plus/features/metadata/metadata_module_installation.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/settings/data_sync_schedule_fields.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
@@ -43,6 +45,32 @@ class SourcesAndServicesSettings extends StatefulWidget {
 
 class _SourcesAndServicesSettingsState
     extends State<SourcesAndServicesSettings> {
+  MetadataService? _metadata;
+  Set<MetadataProviderId> _installed = {};
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _metadata = MetadataService();
+      _metadata!.moduleChanges.addListener(_refreshModules);
+      _refreshModules();
+    } catch (_) {}
+  }
+
+  Future<void> _refreshModules() async {
+    try {
+      final installed = await _metadata!.installedModuleProviders();
+      if (mounted) setState(() => _installed = installed);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _metadata?.moduleChanges.removeListener(_refreshModules);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final rawBangumiUsername = appdata.settings['bangumiUsername'];
@@ -90,7 +118,23 @@ class _SourcesAndServicesSettingsState
           },
           actionTitle: 'Set'.tl,
         ).toSliver(),
-        for (final provider in MetadataProviderId.available)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const Key('metadata-add-plugin'),
+            onPressed: () async {
+              await showPopUpWidget(
+                context,
+                MetadataModuleInstallationPage(service: _metadata),
+              );
+              await _refreshModules();
+            },
+            child: Text('Add'.tl),
+          ),
+        ).toSliver(),
+        for (final provider in MetadataProviderId.available.where(
+          _installed.contains,
+        ))
           CallbackSetting(
             key: Key('${provider.name}-settings-entry'),
             title: provider.displayName,

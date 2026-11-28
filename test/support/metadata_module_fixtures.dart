@@ -8,19 +8,54 @@ import 'package:venera_plus/features/metadata/metadata_module.dart';
 /// Test modules come from this checkout, never from a network repository.
 /// Android smoke builds receive these same bytes through test-only dart-defines.
 class FixtureMetadataModuleLoader implements MetadataModuleLoader {
+  FixtureMetadataModuleLoader({
+    Iterable<String> installedIds = const ['ehentai', 'jmcomic'],
+  }) : _installedIds = {...installedIds};
+
+  final Set<String> _installedIds;
   final loads = <String>[];
   final updates = <String>[];
+  final installs = <String>[];
+
+  @override
+  Future<List<MetadataModuleCatalogItem>> catalog() async => const [
+    MetadataModuleCatalogItem(id: 'ehentai', version: 1),
+    MetadataModuleCatalogItem(id: 'jmcomic', version: 1),
+  ];
+
+  @override
+  Future<List<MetadataModule>> installed() async => [
+    for (final id in _installedIds) module(id),
+  ];
+
+  @override
+  Future<MetadataModule> install(String id) async {
+    final result = module(id);
+    installs.add(id);
+    _installedIds.add(id);
+    return result;
+  }
 
   @override
   Future<MetadataModule> load(String id) async {
     loads.add(id);
+    if (!_installedIds.contains(id)) {
+      throw const MetadataModuleException(
+        'Please install this metadata plugin first.',
+      );
+    }
     return module(id);
   }
 
   @override
   Future<MetadataModule> update(String id) async {
     updates.add(id);
-    return module(id);
+    return load(id);
+  }
+
+  @override
+  Future<void> uninstall(String id) async {
+    _installedIds.remove(id);
   }
 
   static MetadataModule module(String id) {

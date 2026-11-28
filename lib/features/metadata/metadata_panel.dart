@@ -6,6 +6,7 @@ import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
+import 'package:venera_plus/features/metadata/metadata_module_installation.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -65,6 +66,8 @@ class _MetadataPanelState extends State<MetadataPanel> {
   MetadataBinding? _binding;
   MetadataResult? _result;
   Future<Uint8List>? _cover;
+  Set<MetadataProviderId> _installed = {};
+  bool _modulesLoading = true;
   bool _cacheCover = false;
   bool _busy = false;
   bool _available = true;
@@ -80,8 +83,11 @@ class _MetadataPanelState extends State<MetadataPanel> {
     try {
       _service = widget.service ?? MetadataService();
       _binding = _service.find(widget.sourceKey, widget.comicId);
+      _service.moduleChanges.addListener(_refreshModules);
+      _refreshModules();
     } catch (_) {
       _available = false;
+      _modulesLoading = false;
       _error = 'Local information is unavailable'.tl;
     }
     final binding = _binding;
@@ -98,8 +104,27 @@ class _MetadataPanelState extends State<MetadataPanel> {
     );
   }
 
+  Future<void> _refreshModules() async {
+    try {
+      final installed = await _service.installedModuleProviders();
+      if (!mounted) return;
+      setState(() {
+        _installed = installed;
+        _modulesLoading = false;
+        if (installed.isNotEmpty && !installed.contains(_provider)) {
+          _provider = MetadataProviderId.available.firstWhere(
+            installed.contains,
+          );
+        }
+      });
+    } catch (_) {
+      if (mounted) setState(() => _modulesLoading = false);
+    }
+  }
+
   @override
   void dispose() {
+    if (_available) _service.moduleChanges.removeListener(_refreshModules);
     _input.dispose();
     super.dispose();
   }
@@ -115,7 +140,7 @@ class _MetadataPanelState extends State<MetadataPanel> {
   }
 
   Future<void> _fetch() async {
-    if (_disabled) return;
+    if (_disabled || !_installed.contains(_provider)) return;
     if (_input.text.trim().isEmpty) {
       setState(() => _error = 'Enter a source link or ID'.tl);
       return;
@@ -247,55 +272,75 @@ class _MetadataPanelState extends State<MetadataPanel> {
           const SizedBox(height: 8),
           Text('Saved information applies to this comic on this device.'.tl),
           const SizedBox(height: 20),
-          DropdownButtonFormField<MetadataProviderId>(
-            key: const Key('metadata-provider'),
-            initialValue: _provider,
-            decoration: InputDecoration(
-              labelText: 'Information source'.tl,
-              border: const OutlineInputBorder(),
+          if (_installed.isNotEmpty)
+            KeyedSubtree(
+              key: ValueKey(_installed.map((p) => p.name).join(',')),
+              child: DropdownButtonFormField<MetadataProviderId>(
+                key: const Key('metadata-provider'),
+                initialValue: _installed.contains(_provider) ? _provider : null,
+                decoration: InputDecoration(
+                  labelText: 'Information source'.tl,
+                  border: const OutlineInputBorder(),
+                ),
+                items: [
+                  for (final provider in MetadataProviderId.available.where(
+                    _installed.contains,
+                  ))
+                    DropdownMenuItem(
+                      value: provider,
+                      child: Text(provider.displayName),
+                    ),
+                ],
+                onChanged: _disabled
+                    ? null
+                    : (provider) {
+                        if (provider == null || provider == _provider) return;
+                        _provider = provider;
+                        _clearPreview();
+                      },
+              ),
             ),
-            items: const [
-              DropdownMenuItem(
-                value: MetadataProviderId.ehentai,
-                child: Text('E-Hentai'),
-              ),
-              DropdownMenuItem(
-                value: MetadataProviderId.jmcomic,
-                child: Text('JMComic'),
-              ),
-            ],
-            onChanged: _disabled
-                ? null
-                : (provider) {
-                    if (provider == null || provider == _provider) return;
-                    _provider = provider;
-                    _clearPreview();
-                  },
-          ),
-          TextButton.icon(
-            key: const Key('metadata-connection-settings'),
+          if (_modulesLoading) const LinearProgressIndicator(),
+          if (!_modulesLoading && _installed.isEmpty)
+            Text('Install a metadata plugin to fetch information.'.tl),
+          TextButton(
+            key: const Key('metadata-add-plugin'),
             onPressed: _disabled
                 ? null
                 : () async {
                     await showPopUpWidget(
                       context,
-                      MetadataConnectionSettingsPage(
-                        provider: _provider,
-                        service: _service,
-                        onChanged: () {
-                          if (mounted) _clearPreview();
-                        },
-                      ),
+                      MetadataModuleInstallationPage(service: _service),
                     );
+                    await _refreshModules();
                   },
-            icon: const Icon(Icons.settings_outlined),
-            label: Text('Connection settings'.tl),
+            child: Text('Add metadata plugin'.tl),
           ),
+          if (_installed.isNotEmpty)
+            TextButton.icon(
+              key: const Key('metadata-connection-settings'),
+              onPressed: _disabled
+                  ? null
+                  : () async {
+                      await showPopUpWidget(
+                        context,
+                        MetadataConnectionSettingsPage(
+                          provider: _provider,
+                          service: _service,
+                          onChanged: () {
+                            if (mounted) _clearPreview();
+                          },
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.settings_outlined),
+              label: Text('Connection settings'.tl),
+            ),
           const SizedBox(height: 12),
           TextField(
             key: const Key('metadata-reference'),
             controller: _input,
-            enabled: !_disabled,
+            enabled: !_disabled && _installed.isNotEmpty,
             autocorrect: false,
             enableSuggestions: false,
             maxLines: 2,
@@ -308,12 +353,14 @@ class _MetadataPanelState extends State<MetadataPanel> {
               border: const OutlineInputBorder(),
             ),
             onChanged: (_) => _clearPreview(),
-            onSubmitted: _disabled ? null : (_) => _fetch(),
+            onSubmitted: _disabled || _installed.isEmpty
+                ? null
+                : (_) => _fetch(),
           ),
           const SizedBox(height: 12),
           FilledButton.tonalIcon(
             key: const Key('metadata-fetch'),
-            onPressed: _disabled ? null : _fetch,
+            onPressed: _disabled || _installed.isEmpty ? null : _fetch,
             icon: const Icon(Icons.cloud_download_outlined),
             label: Text('Fetch information'.tl),
           ),

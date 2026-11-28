@@ -12,7 +12,7 @@ import 'metadata_module_runtime.dart';
 
 export 'metadata_module.dart';
 
-/// Downloads only a selected adapter and keeps its last verified version.
+/// Installs only a selected adapter and keeps its last verified version.
 /// The index is from one configured publisher; script URLs always use a commit.
 class MetadataModuleRepository implements MetadataModuleLoader {
   MetadataModuleRepository({
@@ -38,42 +38,23 @@ class MetadataModuleRepository implements MetadataModuleLoader {
   static const _invalidPackage = MetadataModuleException(
     'Invalid metadata module package.',
   );
+  static const _notInstalled = MetadataModuleException(
+    'Please install this metadata plugin first.',
+  );
+  static const _moduleIds = ['ehentai', 'jmcomic'];
   static final _commitPattern = RegExp(r'^[a-f0-9]{40}$');
   static final _digestPattern = RegExp(r'^[a-f0-9]{64}$');
 
   final Directory _directory;
   final Dio _dio;
   final void Function(MetadataModule) _validateModule;
-  final _pending = <String, Future<MetadataModule>>{};
+  final _operations = <String, Future<void>>{};
+  final _pending = <String, ({bool update, Future<MetadataModule> task})>{};
   final _verified = <String, MetadataModule>{};
 
   @override
-  Future<MetadataModule> load(String id) async {
-    _checkId(id);
-    final cached = _verified[id] ?? await _readCached(id);
-    if (cached != null) return cached;
-    return _fetchShared(id);
-  }
-
-  @override
-  Future<MetadataModule> update(String id) {
-    _checkId(id);
-    return _fetchShared(id);
-  }
-
-  Future<MetadataModule> _fetchShared(String id) {
-    final pending = _pending[id];
-    if (pending != null) return pending;
-    final task = _downloadAndInstall(id);
-    _pending[id] = task;
-    return task.whenComplete(() {
-      if (identical(_pending[id], task)) _pending.remove(id);
-    });
-  }
-
-  Future<MetadataModule> _downloadAndInstall(String id) async {
+  Future<List<MetadataModuleCatalogItem>> catalog() async {
     try {
-      final previous = _verified[id] ?? await _readCached(id);
       final index = jsonDecode(
         await _downloadText(indexUri, _maximumIndexBytes),
       );
@@ -83,13 +64,107 @@ class MetadataModuleRepository implements MetadataModuleLoader {
           index['modules'] is! List) {
         throw _invalidPackage;
       }
-      final entries = <String, _ModuleEntry>{};
+      final entries = <String, MetadataModuleCatalogItem>{};
       for (final value in index['modules'] as List) {
         final entry = _ModuleEntry.parse(value);
         if (entries.containsKey(entry.id)) throw _invalidPackage;
-        entries[entry.id] = entry;
+        entries[entry.id] = entry.toCatalogItem();
       }
-      final entry = entries[id];
+      return List.unmodifiable(entries.values);
+    } on MetadataModuleException {
+      rethrow;
+    } on FormatException {
+      throw _invalidPackage;
+    } catch (_) {
+      throw _downloadFailure;
+    }
+  }
+
+  @override
+  Future<List<MetadataModule>> installed() async {
+    final modules = <MetadataModule>[];
+    for (final id in _moduleIds) {
+      final module = await _readCached(id);
+      if (module != null) modules.add(module);
+    }
+    return List.unmodifiable(modules);
+  }
+
+  @override
+  Future<MetadataModule> install(String id) {
+    _checkId(id);
+    return _fetchShared(id, update: false);
+  }
+
+  /// Normal reading is local-only, including when a cache has been damaged.
+  @override
+  Future<MetadataModule> load(String id) async {
+    _checkId(id);
+    final cached = await _readCached(id);
+    if (cached != null) return cached;
+    throw _notInstalled;
+  }
+
+  @override
+  Future<MetadataModule> update(String id) {
+    _checkId(id);
+    return _fetchShared(id, update: true);
+  }
+
+  @override
+  Future<void> uninstall(String id) {
+    _checkId(id);
+    // An installation requested after this removal must run after it, rather
+    // than reuse an earlier installation that is about to be removed.
+    _pending.remove(id);
+    return _serialize(id, () async {
+      try {
+        final file = _cacheFile(id);
+        if (await file.exists()) await file.delete();
+        _verified.remove(id);
+      } catch (_) {
+        throw const MetadataModuleException(
+          'Metadata plugin could not be removed. Please try again.',
+        );
+      }
+    });
+  }
+
+  Future<T> _serialize<T>(String id, Future<T> Function() operation) {
+    final previous = _operations[id] ?? Future<void>.value();
+    final task = previous.then((_) => operation());
+    final tail = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _operations[id] = tail;
+    unawaited(
+      tail.then((_) {
+        if (identical(_operations[id], tail)) _operations.remove(id);
+      }),
+    );
+    return task;
+  }
+
+  Future<MetadataModule> _fetchShared(String id, {required bool update}) {
+    final pending = _pending[id];
+    if (pending != null && pending.update == update) return pending.task;
+    final task = _serialize(id, () async {
+      final previous = await _readCached(id);
+      if (!update && previous != null) return previous;
+      if (update && previous == null) throw _notInstalled;
+      return _downloadAndInstall(id, previous);
+    });
+    _pending[id] = (update: update, task: task);
+    return task.whenComplete(() {
+      if (identical(_pending[id]?.task, task)) _pending.remove(id);
+    });
+  }
+
+  Future<MetadataModule> _downloadAndInstall(
+    String id,
+    MetadataModule? previous,
+  ) async {
+    try {
+      final entries = await catalog();
+      final entry = entries.where((entry) => entry.id == id).firstOrNull;
       if (entry == null) throw _invalidPackage;
       if (entry.apiVersion != apiVersion) {
         throw const MetadataModuleException(
@@ -187,6 +262,7 @@ class MetadataModuleRepository implements MetadataModuleLoader {
   }
 
   Future<MetadataModule?> _readCached(String id) async {
+    MetadataModule? valid;
     try {
       final file = _cacheFile(id);
       if (!await file.exists() || await file.length() > _maximumCacheBytes) {
@@ -202,6 +278,15 @@ class MetadataModuleRepository implements MetadataModuleLoader {
           _digest(source) != entry.sha256) {
         return null;
       }
+      final verified = _verified[id];
+      if (verified != null &&
+          verified.version == entry.version &&
+          verified.ref == entry.ref &&
+          verified.sha256 == entry.sha256 &&
+          verified.source == source) {
+        valid = verified;
+        return verified;
+      }
       final module = MetadataModule(
         id: id,
         version: entry.version,
@@ -211,10 +296,13 @@ class MetadataModuleRepository implements MetadataModuleLoader {
       );
       _validateModule(module);
       _verified[id] = module;
+      valid = module;
       return module;
     } catch (_) {
-      // Invalid local files can be repaired by downloading the selected module.
+      // Reinstallation is explicit; displaying existing bindings stays offline.
       return null;
+    } finally {
+      if (valid == null) _verified.remove(id);
     }
   }
 
@@ -294,4 +382,12 @@ class _ModuleEntry {
   final int apiVersion;
   final String ref;
   final String sha256;
+
+  MetadataModuleCatalogItem toCatalogItem() => MetadataModuleCatalogItem(
+    id: id,
+    version: version,
+    apiVersion: apiVersion,
+    ref: ref,
+    sha256: sha256,
+  );
 }

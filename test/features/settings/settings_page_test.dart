@@ -161,8 +161,9 @@ void main() {
 
       final bangumiEntry = find.byKey(const Key('bangumi-settings-entry'));
       expect(bangumiEntry, findsOneWidget);
-      expect(find.byKey(const Key('ehentai-settings-entry')), findsOneWidget);
-      expect(find.byKey(const Key('jmcomic-settings-entry')), findsOneWidget);
+      expect(find.byKey(const Key('ehentai-settings-entry')), findsNothing);
+      expect(find.byKey(const Key('jmcomic-settings-entry')), findsNothing);
+      expect(find.byKey(const Key('metadata-add-plugin')), findsOneWidget);
       expect(find.byKey(const Key('data-sync-entry')), findsNothing);
       await tester.ensureVisible(bangumiEntry);
       await tester.tap(
