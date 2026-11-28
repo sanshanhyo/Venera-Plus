@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "modules": [
+    {
+      "id": "ehentai",
+      "version": 1,
+      "apiVersion": 1,
+      "ref": "37c8578dcdd95b214f18fa98333ed8f07f389fe8",
+      "sha256": "e98b325c19aefb6da39a2884a9b920364b74ec64a06dff7a61277eb668b1d10b"
+    },
+    {
+      "id": "jmcomic",
+      "version": 1,
+      "apiVersion": 1,
+      "ref": "37c8578dcdd95b214f18fa98333ed8f07f389fe8",
+      "sha256": "873b76a1c4e6d5c856ca43138d95a8be1c44f2ed28ae1fabe19749fd56005ad4"
+    }
+  ]
+}
