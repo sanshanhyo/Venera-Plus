@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
@@ -8,22 +9,78 @@ import '../../support/sqlite.dart';
 
 const _testComicType = ComicType(9001);
 
-LocalComic _localComic(String id) {
+LocalComic _localComic(
+  String id, {
+  String subtitle = 'Author',
+  List<String> tags = const ['tag'],
+  ComicType comicType = _testComicType,
+}) {
   return LocalComic(
     id: id,
     title: 'Local $id',
-    subtitle: 'Author',
-    tags: const ['tag'],
+    subtitle: subtitle,
+    tags: tags,
     directory: id,
     chapters: null,
     cover: 'cover.jpg',
-    comicType: _testComicType,
+    comicType: comicType,
     downloadedChapters: const [],
     createdAt: DateTime(2026, 1, 1),
   );
 }
 
 void main() {
+  test(
+    '移除漫画源后保留本地漫画身份并支持标识往返',
+    () async {
+      final root = Directory.systemTemp.createTempSync('venera-local-source-');
+      addTearDown(() {
+        LocalManager.resetForTesting();
+        configureComicTypeSourceKeyResolver();
+        root.deleteSync(recursive: true);
+      });
+      App.dataPath = App.cachePath = root.path;
+      LocalManager.resetForTesting();
+      LocalManager.debugSkipComicSourceInit = true;
+      var sourceAvailable = true;
+      ComicType.configureSourceKeyResolver(
+        (value) => value == _testComicType.value && sourceAvailable
+            ? 'removed_source'
+            : null,
+      );
+      var manager = LocalManager();
+      await manager.init();
+      final comic = _localComic('downloaded');
+      await manager.add(comic);
+      expect(comic.sourceKey, 'removed_source');
+
+      sourceAvailable = false;
+      final missingKey = comic.sourceKey;
+      expect(missingKey, 'Unknown:${_testComicType.value}');
+      expect(ComicType.fromKey(missingKey), _testComicType);
+      expect(comic.toJson()['sourceKey'], missingKey);
+      expect(ComicType.fromKey('local'), ComicType.local);
+      expect(
+        ComicType.fromKey('Unknown:invalid').value,
+        'Unknown:invalid'.hashCode,
+      );
+
+      LocalManager.resetForTesting();
+      LocalManager.debugSkipComicSourceInit = true;
+      manager = LocalManager();
+      await manager.init();
+      final restored = manager.find(comic.id, ComicType.fromKey(missingKey));
+      expect(restored, isNotNull);
+      expect(restored!.comicType, comic.comicType);
+      expect(restored.directory, comic.directory);
+
+      sourceAvailable = true;
+      expect(restored.sourceKey, 'removed_source');
+      expect(manager.getComics(LocalSortType.name), hasLength(1));
+    },
+    skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
+  );
+
   test(
     'getImages filters non-images and sorts numeric page names',
     () async {
@@ -156,6 +213,136 @@ void main() {
       expect(manager.path, savedPath);
       expect(pathFile.readAsStringSync(), savedPath);
       expect(manager.directory.path, savedPath);
+    },
+    skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
+  );
+
+  group(
+    '本地书库分类与搜索',
+    () {
+      late LocalManager manager;
+
+      setUp(() async {
+        final root = Directory.systemTemp.createTempSync(
+          'venera-local-library-',
+        );
+        addTearDown(() {
+          LocalManager.resetForTesting();
+          root.deleteSync(recursive: true);
+        });
+        App.dataPath = App.cachePath = root.path;
+        final library = Directory('${root.path}/library')..createSync();
+        File('${root.path}/local_path').writeAsStringSync(library.path);
+        LocalManager.resetForTesting();
+        LocalManager.debugSkipComicSourceInit = true;
+        manager = LocalManager();
+        await manager.init();
+      });
+
+      test('删掉分类后漫画回到未分类且保留文件', () async {
+        final comic = _localComic('downloaded');
+        final page = File('${manager.path}/${comic.directory}/1.png')
+          ..createSync(recursive: true);
+        await manager.add(comic);
+        final category = manager.createComicCategory('待阅读')!;
+        manager.moveComicsToCategory([comic], category);
+
+        await manager.add(comic);
+        expect(manager.search('', categoryId: category).single.id, comic.id);
+
+        manager.deleteComicCategory(category);
+        expect(manager.comicCategories, isEmpty);
+        expect(
+          manager.search('', categoryId: LocalManager.uncategorized).single.id,
+          comic.id,
+        );
+        expect(page.existsSync(), isTrue);
+      });
+
+      test('标签要求完整匹配并能与作者搜索组合', () async {
+        await manager.add(
+          _localComic('first', subtitle: '', tags: ['标签:悬疑', '校园', '作者:朝仓']),
+        );
+        await manager.add(
+          _localComic('partial', subtitle: '朝仓', tags: ['轻悬疑', '校园']),
+        );
+        await manager.add(_localComic('other', subtitle: '朝仓', tags: ['悬疑']));
+
+        expect(
+          manager.search('朝仓', tags: ['悬疑', '校园']).map((comic) => comic.id),
+          ['first'],
+        );
+        expect(
+          manager.availableTags(LocalManager.allCategories),
+          unorderedEquals(['悬疑', '校园', '轻悬疑']),
+        );
+      });
+
+      test('分页标签查询保留跨页的同 ID 不同来源漫画', () async {
+        const secondType = ComicType(9002);
+        const tags = ['悬疑', '校园'];
+        for (final comic in [
+          for (var index = 0; index < 19; index++)
+            _localComic('book-$index', subtitle: '朝仓', tags: tags),
+          _localComic('shared', subtitle: '朝仓', tags: ['标签:悬疑', '校园']),
+          _localComic(
+            'shared',
+            comicType: secondType,
+            subtitle: '朝仓',
+            tags: [...tags, '短篇'],
+          ),
+          _localComic('partial-tag', subtitle: '朝仓', tags: ['轻悬疑', '校园']),
+          _localComic('missing-tag', subtitle: '朝仓', tags: ['悬疑']),
+          _localComic('another-author', subtitle: '相泽', tags: tags),
+        ]) {
+          await manager.add(comic);
+        }
+
+        final first = await manager.searchPage(1, keyword: '朝仓', tags: tags);
+        final second = await manager.searchPage(2, keyword: '朝仓', tags: tags);
+        expect(first.subData, 2);
+        expect(second.subData, 2);
+        expect(first.data, hasLength(20));
+        final lastOfFirstPage = first.data.last;
+        final firstOfSecondPage = second.data.single;
+        expect(
+          (lastOfFirstPage.id, lastOfFirstPage.comicType),
+          ('shared', _testComicType),
+        );
+        expect(
+          (firstOfSecondPage.id, firstOfSecondPage.comicType),
+          ('shared', secondType),
+        );
+
+        final narrowed = await manager.searchPage(2, tags: [...tags, '短篇']);
+        expect(narrowed.subData, 1);
+        expect(narrowed.data, isEmpty);
+      });
+
+      test('重复刮削替换上次的 Bangumi 标签并保留导入元数据', () async {
+        final comic = _localComic(
+          'imported',
+          comicType: ComicType.local,
+          subtitle: '原作者',
+          tags: ['原标签', '校园'],
+        );
+        await manager.add(comic);
+        manager.updateImportedMetadata(
+          comic.id,
+          tags: ['校园', '旧标签'],
+          author: '作者甲',
+        );
+        expect(manager.find(comic.id, comic.comicType)!.tags, [
+          '原标签',
+          '校园',
+          '旧标签',
+        ]);
+
+        manager.updateImportedMetadata(comic.id, tags: ['新标签'], author: '作者乙');
+        final updated = manager.find(comic.id, comic.comicType)!;
+        expect(updated.tags, ['原标签', '校园', '新标签']);
+        expect(updated.subtitle, '原作者');
+      });
     },
     skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
   );

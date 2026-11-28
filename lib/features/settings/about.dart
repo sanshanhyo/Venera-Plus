@@ -4,10 +4,12 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -57,24 +59,29 @@ class _AboutSettingsState extends State<AboutSettings> {
         ).toSliver(),
         ListTile(
           title: Text("Check for updates".tl),
-          trailing: Button.filled(
-            isLoading: isCheckingUpdate,
-            child: Text("Check".tl),
-            onPressed: () async {
-              setState(() {
-                isCheckingUpdate = true;
-              });
-              try {
-                await appUpdatePrompt.check();
-              } finally {
-                if (mounted) setState(() => isCheckingUpdate = false);
-              }
-            },
-          ).fixHeight(32),
+          trailing: FilledButton(
+            style: actionButtonStyle,
+            onPressed: isCheckingUpdate
+                ? null
+                : () async {
+                    setState(() {
+                      isCheckingUpdate = true;
+                    });
+                    try {
+                      await appUpdatePrompt.check();
+                    } finally {
+                      if (mounted) setState(() => isCheckingUpdate = false);
+                    }
+                  },
+            child: ButtonLoadingContent(
+              isLoading: isCheckingUpdate,
+              child: Text("Check".tl),
+            ),
+          ),
         ).toSliver(),
         ListTile(
           title: Text("Changelog".tl),
-          trailing: const Icon(Icons.keyboard_arrow_right),
+          trailing: const Icon(Icons.arrow_right),
           onTap: () {
             context.to(() => const ChangelogPage());
           },
@@ -82,7 +89,18 @@ class _AboutSettingsState extends State<AboutSettings> {
         SwitchSetting(
           title: "Check for updates on startup".tl,
           settingKey: "checkUpdateOnStart",
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
         ).toSliver(),
+        SliverAnimatedVisibility(
+          visible: appdata.settings['checkUpdateOnStart'],
+          child: SelectSetting(
+            title: 'Update channel'.tl,
+            settingKey: 'appUpdateChannel',
+            optionTranslation: {'stable': 'Stable'.tl, 'beta': 'Beta'.tl},
+          ),
+        ),
         ListTile(
           title: const Text("Github"),
           trailing: const Icon(Icons.open_in_new),

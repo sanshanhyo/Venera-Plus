@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -27,12 +28,12 @@ void main() {
 
     for (final (driver, fields) in [
       ('WebDAV', ['URL', 'Username', 'Password']),
-      ('Quark', ['Cookie']),
-      ('115 Open', ['Access Token', 'Refresh Token']),
-      ('BaiduNetdisk', ['Refresh Token']),
-      ('123 Open', ['Refresh Token']),
-      ('Onedrive', ['Refresh Token']),
-      ('GoogleDrive', ['Refresh Token']),
+      ('Quark', <String>[]),
+      ('115 Open', <String>[]),
+      ('BaiduNetdisk', <String>[]),
+      ('123 Open', <String>[]),
+      ('Onedrive', <String>[]),
+      ('GoogleDrive', ['Client ID', 'Client Secret']),
     ]) {
       final provider = find.widgetWithText(ListTile, driver);
       await tester.ensureVisible(provider);
@@ -46,14 +47,17 @@ void main() {
       }
       expect(
         find.widgetWithText(OutlinedButton, 'Log in and authorize'),
-        driver == 'WebDAV' || driver == 'GoogleDrive'
-            ? findsNothing
-            : findsOneWidget,
+        driver == 'WebDAV' ? findsNothing : findsOneWidget,
       );
       expect(
-        find.text('Open OpenList token page'),
-        driver == 'GoogleDrive' ? findsOneWidget : findsNothing,
+        find.text('Save and test connection'),
+        driver == 'WebDAV' ? findsOneWidget : findsNothing,
       );
+      if (driver == 'GoogleDrive') {
+        expect(find.text('OAuth callback address (optional)'), findsNothing);
+        expect(find.text('Open OpenList to get a refresh token'), findsNothing);
+        expect(find.text('Open Google OAuth Playground'), findsNothing);
+      }
 
       await tester.pageBack();
       await tester.pumpAndSettle();
@@ -67,65 +71,6 @@ void main() {
     expect(accounts.saved, isNull);
     expect(accounts.rpc.testCalls, 0);
   });
-
-  for (final size in [const Size(320, 640), const Size(1200, 800)]) {
-    testWidgets('save stays above the keyboard at ${size.width}', (
-      tester,
-    ) async {
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetViewInsets);
-      addTearDown(tester.view.resetPadding);
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = size;
-      tester.view.padding = const FakeViewPadding(bottom: 24);
-      final accounts = _Accounts();
-      await tester.pumpWidget(
-        MaterialApp(
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              textScaler: TextScaler.linear(size.width < 600 ? 1.3 : 1),
-            ),
-            child: child!,
-          ),
-          home: StorageAccountsPage(accounts: accounts),
-        ),
-      );
-      await tester.tap(find.byIcon(Icons.add));
-      await tester.pumpAndSettle();
-      final provider = find.widgetWithText(ListTile, 'WebDAV');
-      await tester.scrollUntilVisible(provider, 200);
-      await tester.pumpAndSettle();
-      await tester.tap(provider);
-      await tester.pumpAndSettle();
-
-      final save = find.widgetWithText(
-        FilledButton,
-        'Save and test connection',
-      );
-      final url = find.widgetWithText(TextField, 'URL');
-      final password = find.widgetWithText(TextField, 'Password');
-      expect(tester.widget<AppBar>(find.byType(AppBar)).actions, isNull);
-      final originalSaveRect = tester.getRect(save);
-      expect(originalSaveRect.height, greaterThanOrEqualTo(52));
-      expect(originalSaveRect.width, tester.getRect(url).width);
-      expect(originalSaveRect.left, tester.getRect(url).left);
-      expect(originalSaveRect.bottom, closeTo(size.height - 24 - 16, 0.01));
-
-      await tester.showKeyboard(password);
-      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
-      tester.view.padding = FakeViewPadding.zero;
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(password);
-      await tester.pumpAndSettle();
-
-      final saveRect = tester.getRect(save);
-      expect(saveRect.bottom, closeTo(size.height - 280 - 16, 0.01));
-      expect(tester.getRect(password).bottom, lessThan(saveRect.top));
-      expect(save.hitTestable(), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-  }
 
   testWidgets('WebDAV selection saves the server credentials', (tester) async {
     final accounts = _Accounts();
@@ -189,28 +134,26 @@ void main() {
       find.widgetWithText(TextField, 'Name'),
       ' my DRIVE ',
     );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Refresh Token'),
-      'new',
-    );
-    await tester.tap(find.text('Save and test connection'));
+    await tester.tap(find.text('Log in and authorize'));
     await tester.pumpAndSettle();
     expect(
       find.text('An account with this name already exists.'),
       findsOneWidget,
     );
     expect(find.text('Add BaiduNetdisk Account'), findsOneWidget);
+    expect(find.byType(AppWebview), findsNothing);
     expect(accounts.saved, same(previous));
+    expect(accounts.saveCalls, 0);
     expect(accounts.rpc.testCalls, 0);
 
     await tester.enterText(
       find.widgetWithText(TextField, 'Name'),
       'Other Drive',
     );
-    await tester.tap(find.text('Save and test connection'));
-    await tester.pumpAndSettle();
+    await _authorize(tester);
     expect(find.text('Add BaiduNetdisk Account'), findsNothing);
     expect(accounts.saved?.name, 'Other Drive');
+    expect(accounts.saveCalls, 1);
     expect(accounts.rpc.testCalls, 1);
   });
 
@@ -245,16 +188,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'BaiduNetdisk'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Refresh Token'),
-      'refresh',
-    );
-    await tester.tap(find.text('Save and test connection'));
-    await tester.pumpAndSettle();
+    await _authorize(tester);
     expect(find.text('Use this account for'), findsOneWidget);
     await tester.tap(find.text('App Data Sync'));
     await tester.pumpAndSettle();
     expect(selected?.$1.id, 'new-account');
+    expect(selected?.$1.name, 'BaiduNetdisk');
     expect(selected?.$2, StorageAccountPurpose.sync);
     expect(find.byType(StorageAccountsPage), findsNothing);
   });
@@ -307,17 +246,12 @@ void main() {
     await tester.pumpAndSettle();
     final pageWidth =
         tester.view.physicalSize.width / tester.view.devicePixelRatio;
-    expect(tester.getSize(find.byType(AppBar)).width, pageWidth);
+    expect(tester.getSize(find.byType(Appbar)).width, pageWidth);
     await tester.tap(find.widgetWithText(ListTile, 'BaiduNetdisk'));
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(AppBar)).width, pageWidth);
+    expect(tester.getSize(find.byType(Appbar)).width, pageWidth);
     await tester.enterText(find.widgetWithText(TextField, 'Name'), 'New Drive');
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Refresh Token'),
-      'refresh',
-    );
-    await tester.tap(find.text('Save and test connection'));
-    await tester.pumpAndSettle();
+    await _authorize(tester);
     expect(selected?.name, 'New Drive');
     expect(find.text('New Drive'), findsOneWidget);
     expect(name.text, 'Unfinished library');
@@ -345,7 +279,7 @@ void main() {
     expect(accounts.rpc.testCalls, 1);
   });
 
-  testWidgets('Baidu login shows required tokens and validates them', (
+  testWidgets('canceling authorization keeps the name and allows retrying', (
     tester,
   ) async {
     final accounts = _Accounts();
@@ -357,26 +291,85 @@ void main() {
     await tester.tap(find.widgetWithText(ListTile, 'BaiduNetdisk'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Refresh Token'), findsOneWidget);
-    expect(find.text('Access Token'), findsNothing);
-    expect(find.text('AppID'), findsNothing);
-    expect(find.text('Log in and authorize'), findsOneWidget);
-    expect(find.text('Open OpenList token page'), findsNothing);
-    expect(find.text('Import token JSON or callback'), findsNothing);
-    await tester.tap(find.text('Save and test connection'));
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'My Drive');
+    await _openLogin(tester);
+    if (Platform.isLinux) {
+      tester.binding.channelBuffers.push(
+        'webview_window',
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('onWindowClose', {'id': 1}),
+        ),
+        (_) {},
+      );
+    } else {
+      Navigator.of(tester.element(find.byType(AppWebview))).pop();
+    }
     await tester.pumpAndSettle();
-    expect(find.text('Refresh Token is required'), findsOneWidget);
     expect(accounts.saved, isNull);
-
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Refresh Token'),
-      'refresh',
+    expect(accounts.saveCalls, 0);
+    expect(accounts.rpc.testCalls, 0);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Name'))
+          .controller!
+          .text,
+      'My Drive',
     );
-    await tester.tap(find.text('Save and test connection'));
-    await tester.pumpAndSettle();
+
+    await _authorize(tester);
+    expect(accounts.saved!.name, 'My Drive');
     expect(accounts.saved!.authorization['refresh_token'], 'refresh');
-    expect(accounts.saved!.authorization['use_online_api'], isTrue);
+    expect(accounts.saveCalls, 1);
+    expect(accounts.rpc.testCalls, 1);
   });
+
+  for (final driver in [
+    'BaiduNetdisk',
+    'Quark',
+    '115 Open',
+    '123 Open',
+    'Onedrive',
+  ]) {
+    testWidgets('$driver authorization saves and tests the account once', (
+      tester,
+    ) async {
+      final accounts = _Accounts();
+      await tester.pumpWidget(
+        MaterialApp(home: StorageAccountsPage(accounts: accounts)),
+      );
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, driver));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Name'),
+        ' My $driver ',
+      );
+      await _authorize(tester, driver: driver);
+
+      expect(find.text('Cloud Storage Accounts'), findsOneWidget);
+      expect(find.text('Add Cloud Storage Account'), findsNothing);
+      expect(find.byType(AppWebview), findsNothing);
+      expect(accounts.saved!.name, 'My $driver');
+      expect(accounts.saved!.driver, driver);
+      expect(accounts.saved!.status, StorageAuthorizationStatus.valid);
+      if (driver == 'Quark') {
+        expect(
+          accounts.saved!.authorization['cookie'],
+          '__pus=session; __puus=secret',
+        );
+      } else {
+        expect(
+          accounts.saved!.authorization[driver == '123 Open'
+              ? 'RefreshToken'
+              : 'refresh_token'],
+          'refresh',
+        );
+      }
+      expect(accounts.saveCalls, 1);
+      expect(accounts.rpc.testCalls, 1);
+    });
+  }
 
   testWidgets('manual token edits replace old tokens and preserve settings', (
     tester,
@@ -419,6 +412,64 @@ void main() {
     await tester.pumpAndSettle();
     expect(accounts.saved!.authorization['refresh_token'], 'edited-again');
     expect(accounts.saved!.authorization['root_folder_path'], '/Comics');
+  });
+
+  testWidgets('Google Drive reauthorizes the existing account in place', (
+    tester,
+  ) async {
+    final accounts = _Accounts()
+      ..saved = const StorageAccount(
+        id: 'existing-google',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Google Drive',
+        authorization: {
+          'root_folder_id': 'comics',
+          'refresh_token': 'old-refresh',
+          'use_online_api': true,
+        },
+      );
+    await tester.pumpWidget(
+      MaterialApp(home: StorageAccountsPage(accounts: accounts)),
+    );
+    await tester.tap(find.text('Google Drive'));
+    await tester.pumpAndSettle();
+    final clientId = find.widgetWithText(TextField, 'Client ID');
+    final clientSecret = find.widgetWithText(TextField, 'Client Secret');
+    final login = find.widgetWithText(OutlinedButton, 'Log in and authorize');
+    expect(tester.widget<TextField>(clientSecret).obscureText, isTrue);
+
+    await tester.enterText(clientId, 'local-id');
+    await tester.tap(login);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Client ID and Client Secret are required'),
+      findsOneWidget,
+    );
+    expect(accounts.saveCalls, 0);
+    expect(accounts.rpc.testCalls, 0);
+
+    await tester.enterText(clientSecret, 'local-secret');
+    await authorizeGoogleDriveForTest(
+      tester,
+      clientId: 'local-id',
+      clientSecret: 'local-secret',
+    );
+    expect(accounts.saveCalls, 1);
+    expect(accounts.saved!.id, 'existing-google');
+    expect(accounts.saved!.authorization['root_folder_id'], 'comics');
+    expect(accounts.saved!.authorization['refresh_token'], 'refresh');
+    expect(accounts.saved!.authorization['use_online_api'], isFalse);
+    expect(accounts.saved!.status, StorageAuthorizationStatus.valid);
+    expect(accounts.rpc.testCalls, 1);
+
+    await tester.tap(find.text('Google Drive'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(clientId).controller!.text, 'local-id');
+    expect(
+      tester.widget<TextField>(clientSecret).controller!.text,
+      'local-secret',
+    );
   });
 
   testWidgets('123 client credentials remain editable without refresh tokens', (
@@ -494,46 +545,6 @@ void main() {
   testWidgets('authorization callback fills tokens and replaces old app keys', (
     tester,
   ) async {
-    final controller = _WebviewController();
-    String? desktopUrl;
-    var desktopClosed = false;
-    if (Platform.isLinux) {
-      App.dataPath = Directory.systemTemp.path;
-      const channel = MethodChannel('webview_window');
-      const codec = StandardMethodCodec();
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        switch (call.method) {
-          case 'create':
-            return 1;
-          case 'launch':
-            desktopUrl = call.arguments['url'] as String;
-            return null;
-          case 'evaluateJavaScript':
-            final script = call.arguments['javaScriptString'] as String;
-            if (script.contains('function collect()')) {
-              return jsonEncode({
-                'id': 'document_created',
-                'data': {'title': 'Login', 'ua': 'test'},
-              });
-            }
-            return controller.evaluateJavascript(source: script);
-          case 'close':
-            desktopClosed = true;
-            tester.binding.channelBuffers.push(
-              channel.name,
-              codec.encodeMethodCall(
-                const MethodCall('onWindowClose', {'id': 1}),
-              ),
-              (_) {},
-            );
-            return null;
-          default:
-            return null;
-        }
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    }
     final accounts = _Accounts()
       ..saved = const StorageAccount(
         id: 'onedrive',
@@ -553,14 +564,12 @@ void main() {
     );
     await tester.tap(find.text('My OneDrive'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Log in and authorize'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    final controller = await _openLogin(tester);
 
     final login = Platform.isLinux
         ? null
         : tester.widget<AppWebview>(find.byType(AppWebview));
-    final loginUrl = Platform.isLinux ? desktopUrl! : login!.initialUrl;
+    final loginUrl = controller.initialUrl;
     expect(Uri.parse(loginUrl).queryParameters['driver_txt'], 'onedrive_pr');
     controller.page = {
       'url': loginUrl,
@@ -598,7 +607,7 @@ void main() {
     }
     await tester.pumpAndSettle();
 
-    if (Platform.isLinux) expect(desktopClosed, isTrue);
+    if (Platform.isLinux) expect(controller.closed, isTrue);
     expect(find.byType(AppWebview), findsNothing);
     final refresh = tester.widget<TextField>(
       find.widgetWithText(TextField, 'Refresh Token'),
@@ -628,12 +637,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ListTile, 'BaiduNetdisk'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Refresh Token'),
-      'refresh',
-    );
-    await tester.tap(find.text('Save and test connection'));
-    await tester.pumpAndSettle();
+    await _authorize(tester);
 
     expect(find.text(originalError), findsOneWidget);
     expect(accounts.rpc.testCalls, 0);
@@ -652,9 +656,146 @@ void main() {
   });
 }
 
+Future<_WebviewController> _openLogin(
+  WidgetTester tester, {
+  String? dataPath,
+}) async {
+  App.dataPath = dataPath ?? Directory.systemTemp.path;
+  final controller = _WebviewController();
+  if (Platform.isLinux) {
+    const channel = MethodChannel('webview_window');
+    const codec = StandardMethodCodec();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'create':
+          return 1;
+        case 'launch':
+          controller.initialUrl = call.arguments['url'] as String;
+          return null;
+        case 'evaluateJavaScript':
+          final script = call.arguments['javaScriptString'] as String;
+          if (script.contains('function collect()')) {
+            return jsonEncode({
+              'id': 'document_created',
+              'data': {'title': 'Login', 'ua': 'test'},
+            });
+          }
+          final result = await controller.evaluateJavascript(source: script);
+          return result is String ? result : jsonEncode(result);
+        case 'getAllCookies':
+          return [
+            for (final (name, value) in [
+              ('__pus', 'session'),
+              ('__puus', 'secret'),
+            ])
+              {
+                'name': name,
+                'value': value,
+                'domain': '.quark.cn',
+                'path': '/',
+                'httpOnly': true,
+              },
+          ];
+        case 'close':
+          controller.closed = true;
+          tester.binding.channelBuffers.push(
+            channel.name,
+            codec.encodeMethodCall(
+              const MethodCall('onWindowClose', {'id': 1}),
+            ),
+            (_) {},
+          );
+          return null;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  } else {
+    final previous = InAppWebViewPlatform.instance;
+    InAppWebViewPlatform.instance = _LoginPlatform();
+    addTearDown(() {
+      if (previous != null) InAppWebViewPlatform.instance = previous;
+    });
+  }
+  await tester.tap(find.text('Log in and authorize'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+  if (!Platform.isLinux) {
+    controller.initialUrl = tester
+        .widget<AppWebview>(find.byType(AppWebview))
+        .initialUrl;
+    final view = tester.widget<InAppWebView>(find.byType(InAppWebView));
+    view.platform.params.onWebViewCreated!(controller);
+    view.platform.params.onProgressChanged!(controller, 100);
+  }
+  return controller;
+}
+
+Future<void> authorizeGoogleDriveForTest(
+  WidgetTester tester, {
+  required String clientId,
+  required String clientSecret,
+  String? dataPath,
+}) => _authorize(
+  tester,
+  driver: 'GoogleDrive',
+  clientParameters: {
+    'server_use': 'false',
+    'client_uid': clientId,
+    'client_key': clientSecret,
+  },
+  dataPath: dataPath,
+);
+
+Future<void> _authorize(
+  WidgetTester tester, {
+  String driver = 'BaiduNetdisk',
+  Map<String, String> clientParameters = const {},
+  String? dataPath,
+}) async {
+  final controller = await _openLogin(tester, dataPath: dataPath);
+  if (driver == 'Quark') {
+    controller.page = true;
+  } else {
+    if (driver == 'GoogleDrive') {
+      final request = Uri.parse(controller.initialUrl);
+      expect(request.origin, 'https://api.oplist.org');
+      expect(request.path, '/googleui/requests');
+      expect(request.queryParameters, {
+        'driver_txt': 'googleui_go',
+        ...clientParameters,
+      });
+    }
+    final payload = base64Encode(
+      utf8.encode(
+        jsonEncode({
+          'driver_txt': openListLoginDrivers[driver],
+          'access_token': 'access',
+          'refresh_token': 'refresh',
+          ...clientParameters,
+        }),
+      ),
+    );
+    controller.page = {'url': 'https://api.oplist.org/#$payload', 'body': null};
+  }
+  if (Platform.isLinux) {
+    await tester.pump(const Duration(seconds: 2));
+  } else {
+    tester.widget<AppWebview>(find.byType(AppWebview)).onLoadStop!(controller);
+  }
+  await tester.pumpAndSettle();
+}
+
 class _WebviewController extends Fake implements InAppWebViewController {
   Object? page;
+  var initialUrl = '';
+  var closed = false;
   final scripts = <String>[];
+
+  @override
+  final PlatformInAppWebViewController platform = _PlatformController();
 
   @override
   Future<dynamic> evaluateJavascript({
@@ -666,9 +807,76 @@ class _WebviewController extends Fake implements InAppWebViewController {
   }
 }
 
+class _PlatformController extends Fake
+    implements PlatformInAppWebViewController {}
+
+class _LoginPlatform extends InAppWebViewPlatform {
+  @override
+  PlatformWebViewEnvironment createPlatformWebViewEnvironmentStatic() =>
+      _Environment();
+
+  @override
+  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
+    PlatformInAppWebViewWidgetCreationParams params,
+  ) => _View(params);
+
+  @override
+  PlatformCookieManager createPlatformCookieManager(
+    PlatformCookieManagerCreationParams params,
+  ) => _Cookies(params);
+}
+
+class _Environment extends PlatformWebViewEnvironment {
+  _Environment([WebViewEnvironmentSettings? settings])
+    : super.implementation(
+        PlatformWebViewEnvironmentCreationParams(settings: settings),
+      );
+
+  @override
+  Future<PlatformWebViewEnvironment> create({
+    WebViewEnvironmentSettings? settings,
+  }) async => _Environment(settings);
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _View extends PlatformInAppWebViewWidget {
+  _View(super.params) : super.implementation();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+
+  @override
+  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
+      InAppWebViewController.fromPlatform(platform: controller) as T;
+
+  @override
+  void dispose() {
+    params.webViewEnvironment?.onBrowserProcessExited?.call(_BrowserExit());
+  }
+}
+
+class _BrowserExit extends Fake implements BrowserProcessExitedDetail {}
+
+class _Cookies extends PlatformCookieManager {
+  _Cookies(super.params) : super.implementation();
+
+  @override
+  Future<List<Cookie>> getCookies({
+    required WebUri url,
+    PlatformInAppWebViewController? iosBelow11WebViewController,
+    PlatformInAppWebViewController? webViewController,
+  }) async => [
+    Cookie(name: '__pus', value: 'session', isHttpOnly: true),
+    Cookie(name: '__puus', value: 'secret', isHttpOnly: true),
+  ];
+}
+
 class _Accounts extends RemoteStorageAccounts {
   StorageAccount? saved;
   String? saveError;
+  var saveCalls = 0;
   final rpc = _Rpc();
 
   @override
@@ -676,6 +884,7 @@ class _Accounts extends RemoteStorageAccounts {
 
   @override
   Future<StorageAccount> save(StorageAccount value) async {
+    saveCalls++;
     final result = StorageAccount(
       id: value.id.isEmpty ? 'new-account' : value.id,
       backend: value.backend,
@@ -690,7 +899,10 @@ class _Accounts extends RemoteStorageAccounts {
   }
 
   @override
-  RemoteFileStore storeFor(String accountId) => OpenListFileStore(saved!, rpc);
+  RemoteFileStore storeFor(
+    String accountId, {
+    bool optimizeWebDavTransfers = false,
+  }) => OpenListFileStore(saved!, rpc);
 
   @override
   Future<void> updateStatus(StorageAccount value) async => saved = value;

@@ -521,6 +521,14 @@ class AppDio with DioMixin {
 }
 
 class RHttpAdapter implements HttpClientAdapter {
+  RHttpAdapter({this.reuseConnections = false});
+
+  final bool reuseConnections;
+  Future<rhttp.RhttpClient>? _clientInitialization;
+  rhttp.RhttpClient? _client;
+  rhttp.ProxySettings? _clientProxySettings;
+  bool _closed = false;
+
   Future<rhttp.ClientSettings> get settings async {
     var proxy = await getProxy();
 
@@ -560,7 +568,16 @@ class RHttpAdapter implements HttpClientAdapter {
   }
 
   @override
-  void close({bool force = false}) {}
+  void close({bool force = false}) {
+    _closed = true;
+    _client?.dispose(cancelRunningRequests: force);
+    _client = null;
+  }
+
+  @protected
+  Future<rhttp.RhttpClient> createReusableClient(
+    rhttp.ClientSettings configured,
+  ) => rhttp.RhttpClient.create(settings: configured);
 
   @protected
   rhttp.CancelToken createCancelToken() => rhttp.CancelToken();
@@ -581,6 +598,53 @@ class RHttpAdapter implements HttpClientAdapter {
     rhttp.CancelToken cancelToken,
     rhttp.ClientSettings configured,
   ) async {
+    if (reuseConnections) {
+      if (_closed) throw StateError('HTTP 会话已关闭');
+      final proxy = configured.proxySettings;
+      final previousProxy = _clientProxySettings;
+      final sameProxy =
+          proxy == previousProxy ||
+          (proxy is rhttp.StaticProxy &&
+              previousProxy is rhttp.StaticProxy &&
+              proxy.url == previousProxy.url &&
+              proxy.condition == previousProxy.condition);
+      if (!sameProxy) {
+        _client?.dispose();
+        _client = null;
+        _clientInitialization = null;
+        _clientProxySettings = proxy;
+      }
+      final initialization = _clientInitialization ??= createReusableClient(
+        configured,
+      );
+      final client = await initialization;
+      if (_closed) {
+        client.dispose(cancelRunningRequests: true);
+        throw StateError('HTTP 会话已关闭');
+      }
+      if (identical(initialization, _clientInitialization)) _client = client;
+      try {
+        return await client.request(
+          cancelToken: cancelToken,
+          method: rhttp.HttpMethod(options.method),
+          url: options.uri.toString(),
+          expectBody: rhttp.HttpExpectBody.stream,
+          body: requestStream == null
+              ? null
+              : rhttp.HttpBody.stream(requestStream),
+          headers: rhttp.HttpHeaders.rawMap(
+            Map.fromEntries(
+              options.headers.entries.map(
+                (e) => MapEntry(e.key, e.value.toString().trim()),
+              ),
+            ),
+          ),
+        );
+      } finally {
+        // 初始化期间代理变化时，迟到的旧客户端仍需释放。
+        if (!identical(initialization, _clientInitialization)) client.dispose();
+      }
+    }
     return rhttp.Rhttp.request(
       cancelToken: cancelToken,
       method: rhttp.HttpMethod(options.method),

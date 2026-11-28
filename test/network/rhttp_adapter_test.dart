@@ -40,6 +40,66 @@ class _Adapter extends RHttpAdapter {
   ) => respond(options);
 }
 
+class _ReusableAdapter extends RHttpAdapter {
+  _ReusableAdapter(this.clientReady, {this.onCreate})
+    : super(reuseConnections: true);
+
+  final Future<rhttp.RhttpClient> clientReady;
+  final Future<rhttp.RhttpClient> Function(rhttp.ClientSettings)? onCreate;
+  rhttp.ProxySettings? proxy;
+  var creations = 0;
+
+  @override
+  Future<rhttp.ClientSettings> get settings async =>
+      rhttp.ClientSettings(proxySettings: proxy);
+
+  @override
+  rhttp.CancelToken createCancelToken() => _CancelToken();
+
+  @override
+  Future<rhttp.RhttpClient> createReusableClient(
+    rhttp.ClientSettings configured,
+  ) {
+    creations++;
+    return onCreate?.call(configured) ?? clientReady;
+  }
+}
+
+class _ReusableClient implements rhttp.RhttpClient {
+  var requests = 0;
+  var disposed = false;
+  bool? cancelRunning;
+  Future<void>? beforeResponse;
+
+  @override
+  Future<rhttp.HttpResponse> request({
+    required rhttp.HttpMethod method,
+    required String url,
+    Map<String, String>? query,
+    List<(String, String)>? queryRaw,
+    rhttp.HttpHeaders? headers,
+    rhttp.HttpBody? body,
+    required rhttp.HttpExpectBody expectBody,
+    rhttp.CancelToken? cancelToken,
+    rhttp.ProgressCallback? onSendProgress,
+    rhttp.ProgressCallback? onReceiveProgress,
+  }) async {
+    if (disposed) throw StateError('会话已关闭');
+    requests++;
+    await beforeResponse;
+    return _response(Stream.value(Uint8List.fromList([requests])));
+  }
+
+  @override
+  void dispose({bool cancelRunningRequests = false}) {
+    disposed = true;
+    cancelRunning = cancelRunningRequests;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 rhttp.HttpStreamResponse _response(
   Stream<Uint8List> body, {
   int statusCode = 206,
@@ -131,6 +191,172 @@ Future<List<Object>> _uncaughtDuring(Future<void> Function() action) async {
 }
 
 void main() {
+  test('代理开关和端口变化重建会话，相同代理继续复用', () async {
+    final clients = <_ReusableClient>[];
+    final adapter = _ReusableAdapter(
+      Future.value(_ReusableClient()),
+      onCreate: (_) async {
+        final client = _ReusableClient();
+        clients.add(client);
+        return client;
+      },
+    );
+    for (final proxy in [
+      rhttp.ProxySettings.proxy('127.0.0.1:7890'),
+      rhttp.ProxySettings.proxy('127.0.0.1:7890'),
+      const rhttp.ProxySettings.noProxy(),
+      rhttp.ProxySettings.proxy('127.0.0.1:7891'),
+      rhttp.ProxySettings.proxy('127.0.0.1:7890'),
+    ]) {
+      adapter.proxy = proxy;
+      final response = await adapter.fetch(
+        RequestOptions(path: _url),
+        null,
+        null,
+      );
+      await response.stream.drain<void>();
+    }
+    expect(adapter.creations, 4);
+    expect(clients.map((client) => client.requests), [2, 1, 1, 1]);
+    for (final client in clients.take(3)) {
+      expect(client.disposed, isTrue);
+      expect(client.cancelRunning, isFalse);
+    }
+    adapter.close(force: true);
+    expect(clients.last.cancelRunning, isTrue);
+  });
+
+  test('切换代理不会取消已开始的请求', () async {
+    final gate = Completer<void>();
+    final old = _ReusableClient()..beforeResponse = gate.future;
+    final current = _ReusableClient();
+    final adapter = _ReusableAdapter(
+      Future.value(current),
+      onCreate: (settings) async =>
+          settings.proxySettings is rhttp.StaticProxy ? old : current,
+    )..proxy = const rhttp.ProxySettings.proxy('127.0.0.1:7890');
+    final oldResponse = adapter.fetch(RequestOptions(path: _url), null, null);
+    await pumpEventQueue();
+    expect(old.requests, 1);
+
+    adapter.proxy = const rhttp.ProxySettings.noProxy();
+    final response = await adapter.fetch(
+      RequestOptions(path: _url),
+      null,
+      null,
+    );
+    await response.stream.drain<void>();
+    expect(old.disposed, isTrue);
+    expect(old.cancelRunning, isFalse);
+    gate.complete();
+    await (await oldResponse).stream.drain<void>();
+    adapter.close(force: true);
+    expect(current.cancelRunning, isTrue);
+  });
+
+  test('初始化中切换代理时迟到的旧会话不会覆盖新会话', () async {
+    final oldReady = Completer<rhttp.RhttpClient>();
+    final currentReady = Completer<rhttp.RhttpClient>();
+    final old = _ReusableClient();
+    final current = _ReusableClient();
+    final adapter = _ReusableAdapter(
+      currentReady.future,
+      onCreate: (settings) => settings.proxySettings is rhttp.StaticProxy
+          ? oldReady.future
+          : currentReady.future,
+    )..proxy = const rhttp.ProxySettings.proxy('127.0.0.1:7890');
+    final oldResponse = adapter.fetch(RequestOptions(path: _url), null, null);
+    await pumpEventQueue();
+
+    adapter.proxy = const rhttp.ProxySettings.noProxy();
+    final responses = [
+      adapter.fetch(RequestOptions(path: _url), null, null),
+      adapter.fetch(RequestOptions(path: _url), null, null),
+    ];
+    await pumpEventQueue();
+    expect(adapter.creations, 2);
+    currentReady.complete(current);
+    for (final response in await Future.wait(responses)) {
+      await response.stream.drain<void>();
+    }
+    oldReady.complete(old);
+    await (await oldResponse).stream.drain<void>();
+    expect(old.disposed, isTrue);
+    expect(old.cancelRunning, isFalse);
+    adapter.close(force: true);
+    expect(current.cancelRunning, isTrue);
+  });
+
+  test('切换代理后的初始化尚未完成时关闭会释放两个客户端', () async {
+    final oldReady = Completer<rhttp.RhttpClient>();
+    final currentReady = Completer<rhttp.RhttpClient>();
+    final old = _ReusableClient();
+    final current = _ReusableClient();
+    final adapter = _ReusableAdapter(
+      currentReady.future,
+      onCreate: (settings) => settings.proxySettings is rhttp.StaticProxy
+          ? oldReady.future
+          : currentReady.future,
+    )..proxy = const rhttp.ProxySettings.proxy('127.0.0.1:7890');
+    final oldCheck = expectLater(
+      adapter.fetch(RequestOptions(path: _url), null, null),
+      throwsStateError,
+    );
+    await pumpEventQueue();
+    adapter.proxy = const rhttp.ProxySettings.noProxy();
+    final currentCheck = expectLater(
+      adapter.fetch(RequestOptions(path: _url), null, null),
+      throwsStateError,
+    );
+    await pumpEventQueue();
+    adapter.close(force: true);
+    oldReady.complete(old);
+    currentReady.complete(current);
+    await Future.wait([oldCheck, currentCheck]);
+    for (final client in [old, current]) {
+      expect(client.disposed, isTrue);
+      expect(client.cancelRunning, isTrue);
+      expect(client.requests, 0);
+    }
+  });
+
+  test('复用会话依次返回响应，关闭后拒绝继续请求', () async {
+    final client = _ReusableClient();
+    final adapter = _ReusableAdapter(Future.value(client));
+    for (var i = 1; i <= 2; i++) {
+      final response = await adapter.fetch(
+        RequestOptions(path: _url),
+        null,
+        null,
+      );
+      expect((await response.stream.toList()).single, [i]);
+    }
+    expect(adapter.creations, 1);
+    adapter.close(force: true);
+    expect(client.disposed, isTrue);
+    expect(client.cancelRunning, isTrue);
+    await expectLater(
+      adapter.fetch(RequestOptions(path: _url), null, null),
+      throwsStateError,
+    );
+    expect(client.requests, 2);
+  });
+
+  test('初始化期间关闭会话会释放迟到的客户端且不发送请求', () async {
+    final ready = Completer<rhttp.RhttpClient>();
+    final client = _ReusableClient();
+    final adapter = _ReusableAdapter(ready.future);
+    final response = adapter.fetch(RequestOptions(path: _url), null, null);
+    final check = expectLater(response, throwsStateError);
+    await pumpEventQueue();
+    adapter.close(force: true);
+    ready.complete(client);
+    await check;
+    expect(client.disposed, isTrue);
+    expect(client.cancelRunning, isTrue);
+    expect(client.requests, 0);
+  });
+
   test(
     'native body is listened to before delivery and pauses until consumption',
     () async {

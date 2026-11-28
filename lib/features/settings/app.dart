@@ -54,11 +54,11 @@ class _SourcesAndServicesSettingsState
           title: "Comic Sources".tl,
           icon: Icons.source_outlined,
         ),
-        CallbackSetting(
-          title: "Content Sources".tl,
-          subtitle: 'Website sources and remote comic libraries.'.tl,
-          actionTitle: "Open".tl,
-          callback: () {
+        ListTile(
+          title: Text("Content Sources".tl),
+          subtitle: Text('Website sources and remote comic libraries.'.tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () {
             context.to(() => const ContentSourcesPage());
           },
         ).toSliver(),
@@ -188,14 +188,18 @@ class _StorageAndSyncSettingsState extends State<StorageAndSyncSettings> {
               ),
               ListTile(
                 key: const Key('comic-libraries-entry'),
-                title: Text('Online Comic Libraries'.tl),
+                title: Text('Cloud Comic Libraries'.tl),
                 subtitle: Text(
                   '@count comic libraries'.tlParams({
                     'count': libraries.length,
                   }),
                 ),
                 trailing: const Icon(Icons.arrow_right),
-                onTap: () => context.to(() => const ContentSourcesPage()),
+                onTap: () => context.to(
+                  () => const ContentSourcesPage(
+                    initialSection: ContentSourceSection.cloudLibraries,
+                  ),
+                ),
               ),
               ListTile(
                 key: const Key('data-sync-entry'),
@@ -594,39 +598,44 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                         onPressed: () {
                           showDialog(
                             context: context,
-                            builder: (_) => AlertDialog(
-                              title: Text("Skip Setting Fields".tl),
-                              content: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    "When sync data, skip certain setting fields, which means these won't be uploaded / override."
-                                        .tl,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          "See source code for available fields."
-                                              .tl,
+                            builder: (_) => ContentDialog(
+                              title: "Skip Setting Fields".tl,
+                              content: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      "When sync data, skip certain setting fields, which means these won't be uploaded / override."
+                                          .tl,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            "See source code for available fields."
+                                                .tl,
+                                          ),
                                         ),
-                                      ),
-                                      Align(
-                                        alignment: Alignment.centerRight,
-                                        child: IconButton(
-                                          icon: const Icon(Icons.open_in_new),
-                                          onPressed: () {
-                                            launchUrlString(
-                                              "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart#L335",
-                                            );
-                                          },
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: IconButton(
+                                            icon: const Icon(Icons.open_in_new),
+                                            onPressed: () {
+                                              launchUrlString(
+                                                "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart#L335",
+                                              );
+                                            },
+                                          ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                                      ],
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           );
@@ -662,52 +671,62 @@ class _WebdavSettingState extends State<_WebdavSetting> {
               Row(
                 children: [
                   Expanded(
-                    child: Button.outlined(
-                      isLoading: isTesting,
-                      onPressed: testConnection,
-                      child: Text("Test Connection".tl),
+                    child: OutlinedButton(
+                      style: actionButtonStyle,
+                      onPressed: isTesting ? null : testConnection,
+                      child: ButtonLoadingContent(
+                        isLoading: isTesting,
+                        child: Text("Test Connection".tl),
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Center(
-                child: Button.filled(
-                  isLoading: isTesting,
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: actionButtonStyle,
                   key: const Key('data-sync-save'),
-                  onPressed: () async {
-                    if (isTesting) return;
-                    setState(() {
-                      isTesting = true;
-                    });
-                    if (!mounted) return;
-                    final testResult = await DataSync().configure(
-                      config: const [],
-                      excludedFields: disableSync,
-                      syncMode: syncMode,
-                      minutes: syncInterval,
-                      initialUpload: initialUpload,
-                      remoteLocation: remoteAccount == null
-                          ? null
-                          : RemoteLocation(
-                              accountId: remoteAccount!.id,
-                              directory: remoteDirectory,
-                            ),
-                    );
-                    if (!mounted) return;
-                    setState(() => isTesting = false);
-                    if (testResult.error) {
-                      context.showMessage(
-                        message:
-                            testResult.errorMessage?.tl ?? 'Saved Failed'.tl,
-                      );
-                      context.showMessage(message: "Saved Failed".tl);
-                    } else {
-                      context.showMessage(message: "Saved".tl);
-                      App.rootPop();
-                    }
-                  },
-                  child: Text("Save".tl),
+                  onPressed: isTesting
+                      ? null
+                      : () async {
+                          if (isTesting) return;
+                          setState(() {
+                            isTesting = true;
+                          });
+                          if (!mounted) return;
+                          final testResult = await DataSync().configure(
+                            config: const [],
+                            excludedFields: disableSync,
+                            syncMode: syncMode,
+                            minutes: syncInterval,
+                            initialUpload: initialUpload,
+                            remoteLocation: remoteAccount == null
+                                ? null
+                                : RemoteLocation(
+                                    accountId: remoteAccount!.id,
+                                    directory: remoteDirectory,
+                                  ),
+                          );
+                          if (!mounted) return;
+                          setState(() => isTesting = false);
+                          if (testResult.error) {
+                            context.showMessage(
+                              message:
+                                  testResult.errorMessage?.tl ??
+                                  'Saved Failed'.tl,
+                            );
+                            context.showMessage(message: "Saved Failed".tl);
+                          } else {
+                            context.showMessage(message: "Saved".tl);
+                            App.rootPop();
+                          }
+                        },
+                  child: ButtonLoadingContent(
+                    isLoading: isTesting,
+                    child: Text("Save".tl),
+                  ),
                 ),
               ),
             ],
@@ -822,6 +841,7 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
               leading: const Icon(Icons.archive_outlined),
               title: Text('Browse Backed-up Comics'.tl),
               subtitle: Text('Use the saved backup location.'.tl),
+              trailing: const Icon(Icons.arrow_right),
               enabled: BackupConfig.fromSettings().isValid,
               onTap: BackupConfig.fromSettings().isValid
                   ? () => context.to(() => const ComicArchivePage())
@@ -848,22 +868,28 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
             Row(
               children: [
                 Expanded(
-                  child: Button.outlined(
-                    isLoading: isTesting,
-                    onPressed: testConnection,
-                    child: Text("Test Connection".tl),
+                  child: OutlinedButton(
+                    style: actionButtonStyle,
+                    onPressed: isTesting ? null : testConnection,
+                    child: ButtonLoadingContent(
+                      isLoading: isTesting,
+                      child: Text("Test Connection".tl),
+                    ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
-                  child: Button.filled(
-                    isLoading: isTesting,
-                    onPressed: save,
-                    child: Text("Save".tl),
+                  child: FilledButton(
+                    style: actionButtonStyle,
+                    onPressed: isTesting ? null : save,
+                    child: ButtonLoadingContent(
+                      isLoading: isTesting,
+                      child: Text("Save".tl),
+                    ),
                   ),
                 ),
               ],

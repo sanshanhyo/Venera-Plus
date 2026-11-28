@@ -330,6 +330,7 @@ void main() {
         if (history != null) {
           await history.waitForAsyncWrites();
           if (history.isInitialized) history.close();
+          await history.waitForPendingReads();
         }
         HistoryManager.cache = previousHistory;
 
@@ -477,6 +478,137 @@ void main() {
           );
         },
       );
+
+      test(
+        'restores history backup cleanly while background batch reading progress queries are active',
+        () async {
+          final manager = HistoryManager();
+          final db = manager.imageFavoritesDatabase;
+          db.execute('BEGIN;');
+          try {
+            db.execute(
+              '''
+              INSERT INTO history (id, title, type, ep, page, max_page, time)
+              VALUES (?, ?, ?, 1, ?, ?, 2000);
+              ''',
+              [
+                'export-history',
+                'Exported history',
+                ComicType.local.value,
+                5,
+                5,
+              ],
+            );
+            for (var i = 0; i < 1200; i++) {
+              db.execute(
+                '''
+                INSERT INTO history (id, title, type, ep, page, max_page, time)
+                VALUES (?, ?, ?, 1, ?, ?, 1000);
+                ''',
+                ['bulk-$i', 'Bulk $i', ComicType.local.value, 1, 10],
+              );
+            }
+            db.execute('COMMIT;');
+          } catch (_) {
+            db.execute('ROLLBACK;');
+            rethrow;
+          }
+          manager.notifyChanges();
+
+          final archive = await exportAppData(false);
+          final extracted = await _extractArchive(archive, root);
+          _addHistory('later-history', 'Later history');
+
+          final targets = [
+            (id: 'export-history', type: ComicType.local),
+            for (var i = 0; i < 1200; i++)
+              (id: 'bulk-$i', type: ComicType.local),
+          ];
+          final pendingReads = <Future<Object?>>[];
+          addTearDown(() => configureAppDataArchiveExtractorForTesting(null));
+          configureAppDataArchiveExtractorForTesting((_, destination) {
+            for (final entity in extracted.listSync(
+              recursive: true,
+              followLinks: false,
+            )) {
+              final rel = p.relative(entity.path, from: extracted.path);
+              final targetPath = p.join(destination.path, rel);
+              if (entity is Directory) {
+                Directory(targetPath).createSync(recursive: true);
+              } else if (entity is File) {
+                File(targetPath).parent.createSync(recursive: true);
+                entity.copySync(targetPath);
+              }
+            }
+            for (var i = 0; i < 4; i++) {
+              pendingReads.add(
+                HistoryManager()
+                    .findReadingProgressBatchAsync(targets)
+                    .then<Object?>(
+                      (value) => value,
+                      onError: (Object error) => error,
+                    ),
+              );
+            }
+          });
+
+          try {
+            await importAppData(archive);
+          } finally {
+            configureAppDataArchiveExtractorForTesting(null);
+          }
+
+          expect(pendingReads, hasLength(4));
+          final outcomes = await Future.wait(pendingReads);
+          for (final outcome in outcomes) {
+            expect(
+              outcome is Map<String, HistoryPageProgress> ||
+                  outcome is StateError,
+              isTrue,
+              reason: 'Unexpected concurrent batch read outcome: $outcome',
+            );
+          }
+          expect(HistoryManager().isInitialized, isTrue);
+          expect(_historyTitle('export-history'), 'Exported history');
+          expect(_historyTitle('later-history'), isNull);
+          final restoredProgress = await HistoryManager()
+              .findReadingProgressBatchAsync([
+                (id: 'export-history', type: ComicType.local),
+              ]);
+          expect(
+            restoredProgress[HistoryManager.historyKey(
+              'export-history',
+              ComicType.local,
+            )],
+            (page: 5, maxPage: 5),
+          );
+        },
+      );
+
+      test('已删除历史的统计随完整备份恢复，覆盖备份后的统计变更', () async {
+        _addHistory('deleted-history', '保留统计的漫画');
+        final manager = HistoryManager();
+        final item = manager.find('deleted-history', ComicType.local)!;
+        await manager.addReadDuration(item, const Duration(minutes: 20));
+        manager.remove(item.id, item.type);
+        await manager.waitForAsyncWrites();
+        final archive = await exportAppData(false);
+
+        await manager.clearReadingStatistics();
+        _addHistory('later-history', '之后阅读的漫画');
+        await manager.addReadDuration(
+          manager.find('later-history', ComicType.local)!,
+          const Duration(minutes: 2),
+        );
+        await importAppData(archive);
+
+        final restored = HistoryManager();
+        expect(restored.getAll(), isEmpty);
+        expect(restored.getTotalReadDurationMs(), 1200000);
+        expect(restored.countWithReadDuration(), 1);
+        expect(restored.getAllByReadDuration().single.id, item.id);
+        expect(restored.getAllByReadDuration().single.title, item.title);
+      });
 
       test(
         'restores detailed search history and keyword options from a native backup',
@@ -650,6 +782,8 @@ void main() {
       test(
         'WebDAV writes VeneraPlus snapshots, creates the directory and retains ten',
         () async {
+          var now = DateTime.now();
+          DataSync.debugNow = () => now;
           final server = await _SyncWebDav.start();
           addTearDown(server.close);
           final clients = <dav.Client>[];
@@ -670,8 +804,7 @@ void main() {
           appdata.settings['disableSyncFields'] =
               'cacheSize, webdavComicLibrary';
           await appdata.saveData(false);
-          final day = (DateTime.now().millisecondsSinceEpoch ~/ 86400000)
-              .toString();
+          final day = (now.millisecondsSinceEpoch ~/ 86400000).toString();
           server.rootFiles['$day-0.venera'] = Uint8List(1);
           server.rootFiles['999999-999.venera'] = Uint8List(1);
 
@@ -710,9 +843,9 @@ void main() {
           ]);
 
           expect((await sync.uploadData()).success, isTrue);
-          expect(server.snapshotNames, hasLength(1));
+          expect(server.snapshotNames, hasLength(2));
           expect(
-            server.snapshotNames.single,
+            server.snapshotNames.firstWhere((name) => name != firstName),
             matches(RegExp(r'^\d+-2-\d{20}-[0-9a-f]{32}\.venera$')),
           );
           expect(
@@ -723,14 +856,19 @@ void main() {
           );
           expect(
             server.requests.where((request) => request.startsWith('DELETE ')),
-            isNotEmpty,
+            isEmpty,
           );
 
+          now = now.add(const Duration(minutes: 15));
+          expect((await sync.uploadData()).success, isTrue);
+          expect(server.snapshotNames, hasLength(1));
+          expect(server.snapshotNames, isNot(contains(firstName)));
           server.files.remove(server.snapshotNames.single);
           for (var day = 0; day < 10; day++) {
             server.files['$day-1.venera'] = Uint8List(1);
           }
           server.files['keep.txt'] = Uint8List(1);
+          now = now.add(const Duration(minutes: 15));
           expect((await sync.uploadData()).success, isTrue);
           expect(server.snapshotNames, hasLength(10));
           expect(server.files.containsKey('0-1.venera'), isFalse);

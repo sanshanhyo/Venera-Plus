@@ -12,6 +12,12 @@ features continue to work.
 Local comics are located under `Library` -> `Local Comics`. Imported comics
 can be browsed, sorted, and read directly there.
 
+In the main **Search** tab, select **Local Comics** to search across all local categories, or select a cloud library by name to search its indexed titles. **Aggregated Search** shows results from all enabled sources. Use the gear beside **Search in**, or open **Settings → Browsing and Favorites → Search Sources**, to add, remove, or reorder sources. Tapping a local result opens the downloaded or imported copy.
+
+In Local Comics, search the current category by title, author, or tag text. Open the tag filter to select complete tags. Selecting both “school” and “mystery” shows comics with both tags. For an imported comic, choose **Match Bangumi tags** from its menu, search by title or subject ID, and confirm the match. Matching again replaces the supplemental tags and keeps the tags supplied by the original import.
+
+When importing an image directory, the app reads author and tag information from its `metadata.json`. Select multiple comics to move them into a category together. Each comic can belong to one manual category. Removing a comic from a category or deleting the category returns it to **Uncategorized**. Category assignments are stored on the device and the comic files stay in place.
+
 Supported comic image extensions are `jpg`, `jpeg`, `jpe`, `png`, `webp`,
 `gif`, and `avif`.
 
@@ -30,7 +36,7 @@ If you migrated the app and kept the local download folder but lost `local.db`,
 you can restore the local database by scanning the current local path.
 
 - Open `Library` -> `Local Comics` -> top bar `Import` -> `Restore local downloads`.
-- The app scans the current local storage path and rebuilds entries.
+- The app scans the current local storage path and rebuilds entries. It skips folders used by queued or paused downloads. If cleanup of a canceled download fails or is interrupted, the scan continues to skip the leftover folder after an app restart.
 - It does not copy files or add favorites.
 - Duplicates (same title or directory) are skipped.
 
@@ -78,7 +84,7 @@ Cover image is optional.
 If there is a file named `cover.[ext]` in the directory, it will be considered as the cover image.
 Otherwise, the first image will be considered as the cover image.
 
-The name of directory will be used as comic title. And the name of chapter directory will be used as chapter title.
+The comic directory supplies the title. When importing chapter folders from a local directory or a CBZ, the app orders them by the volume and chapter numbers in their names. For example, `第1话`, `02`, and `Chapter 3` appear in that sequence. Explicit chapter ranges in an archive’s `metadata.json` retain their listed order.
 
 ## Archive
 
@@ -154,6 +160,8 @@ EPUB, PDF, or CBZ before importing.
 Document import never overwrites an existing comic with the same title.
 
 ## WebDAV and Cloud Online Libraries
+
+Select a cloud library in Discover and open its search to find titles, authors, and tags across all indexed works in that library. After a new library is first opened or synced, its indexed works are also available in the main Search tab. Selecting several tags requires every one of them. Tapping a tag in a comic's details opens matching titles in the same library. The existing index can be searched offline and search results update as metadata arrives.
 
 Online libraries provide a reading channel separate from local import/export and comic archive backup, using WebDAV or a configured cloud account.
 

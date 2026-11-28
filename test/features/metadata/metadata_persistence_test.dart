@@ -219,6 +219,17 @@ void main() {
           expect(row['subtitle'], 'Original author');
           expect(row['cover'], base.cover);
           expect(row['read_duration_ms'], 1234);
+          final stats = db.select('SELECT * FROM reading_stats').single;
+          expect(stats['title'], 'Original title');
+          expect(stats['subtitle'], 'Original author');
+          expect(
+            manager.getAllByReadDuration().single.title,
+            'Visible title 1',
+          );
+          expect(
+            manager.getAllByReadDuration().single.subtitle,
+            'Visible author',
+          );
           final sync = HistorySyncData.readSyncRecords(db);
           expect(
             sync.values
@@ -230,7 +241,10 @@ void main() {
         } finally {
           db.close();
         }
+        final visibleStats = manager.getAllByReadDuration().single;
         store.remove(_source, 'book');
+        expect(visibleStats.title, 'Original title');
+        expect(visibleStats.subtitle, 'Original author');
         final restored = manager.find('book', base.historyType)!;
         expect(restored.title, 'Original title');
         expect(restored.cover, base.cover);
@@ -243,6 +257,49 @@ void main() {
         await manager.waitForAsyncWrites();
         manager.close();
         HistoryManager.cache = previousManager;
+      }
+    },
+  );
+
+  test(
+    'reading stats keep base metadata across async writes and close',
+    () async {
+      final manager = HistoryManager.create();
+      await manager.init();
+      try {
+        store.save(_binding(_source, 'book'));
+        final history = History.fromModel(
+          model: MetadataStore.applyAppDetails(_details()),
+          ep: 1,
+          page: 1,
+        );
+        await manager.addHistoryAsync(history);
+        await manager.addReadDuration(history, const Duration(seconds: 2));
+        manager.recordReadingProgress(
+          history,
+          position: const ReadingPosition(ep: 1, page: 2),
+          source: ReadingNavigationSource.userForward,
+        );
+        manager.close();
+        await manager.init();
+        final db = sqlite3.open('${directory.path}/history.db');
+        try {
+          final stats = db.select('SELECT * FROM reading_stats').single;
+          expect(stats['title'], 'Original title');
+          expect(stats['subtitle'], 'Original author');
+          expect(stats['read_duration_ms'], 2000);
+        } finally {
+          db.close();
+        }
+        final visible = manager.getAllByReadDuration().single;
+        expect(visible.title, 'Visible title 1');
+        expect(visible.subtitle, 'Visible author');
+        store.remove(_source, 'book');
+        expect(visible.title, 'Original title');
+        expect(visible.subtitle, 'Original author');
+      } finally {
+        await manager.waitForAsyncWrites();
+        if (manager.isInitialized) manager.close();
       }
     },
   );

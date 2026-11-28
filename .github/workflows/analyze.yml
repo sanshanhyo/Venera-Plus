@@ -8,7 +8,7 @@ on:
       - 'feature/**'
       - 'experiment/**'
       - 'feat/**'
-      - 'feat/integrate-cloud-home-metadata'
+      - 'fix/**'
 
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

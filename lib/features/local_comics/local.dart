@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_saf/flutter_saf.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -11,9 +13,11 @@ import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/sqlite_connection.dart';
 import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/reader/reader.dart';
+import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 
 import 'package:venera_plus/foundation/translations.dart';
@@ -247,7 +251,13 @@ class LocalComic with HistoryMixin implements Comic {
   double? get stars => null;
 }
 
+typedef LocalComicCategory = ({int id, String name});
+
 class LocalManager with ChangeNotifier {
+  static const allCategories = -1;
+  static const uncategorized = 0;
+  static const _searchPageSize = 20;
+
   static LocalManager? _instance;
 
   @visibleForTesting
@@ -314,6 +324,7 @@ class LocalManager with ChangeNotifier {
         task.pause();
         await task.pendingCleanup;
       }
+      await downloadTransition;
       await pendingDownloadTaskWrites;
       await _storageMigration.move(directory, newDir);
     } catch (e, s) {
@@ -334,6 +345,15 @@ class LocalManager with ChangeNotifier {
       _relocatedRoot = (source, destination);
       for (final task in downloadingTasks) {
         task.relocateOutput(source, destination);
+      }
+      final cancelledOutputs = _cancelledDownloadOutputs.toList();
+      for (final output in cancelledOutputs) {
+        if (p.isWithin(source, output)) {
+          _cancelledDownloadOutputs.remove(output);
+          _cancelledDownloadOutputs.add(
+            p.join(destination, p.relative(output, from: source)),
+          );
+        }
       }
     },
   );
@@ -387,6 +407,11 @@ class LocalManager with ChangeNotifier {
   Future<void> init() async {
     _db = openSqliteDatabase('${App.dataPath}/local.db');
     _db.execute('''
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS local_comic_categories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE
+      );
       CREATE TABLE IF NOT EXISTS comics (
         id TEXT NOT NULL,
         title TEXT NOT NULL,
@@ -411,11 +436,24 @@ class LocalManager with ChangeNotifier {
         PRIMARY KEY (id, comic_type)
       );
     ''');
-    if (!_db
+    final columns = _db
         .select('PRAGMA table_info(comics)')
-        .any((row) => row['name'] == 'incomplete_pages')) {
+        .map((row) => row['name'])
+        .toSet();
+    if (!columns.contains('incomplete_pages')) {
       _db.execute(
         "ALTER TABLE comics ADD COLUMN incomplete_pages TEXT NOT NULL DEFAULT '{}'",
+      );
+    }
+    if (!columns.contains('category_id')) {
+      _db.execute('''
+        ALTER TABLE comics ADD COLUMN category_id INTEGER
+          REFERENCES local_comic_categories(id) ON DELETE SET NULL;
+      ''');
+    }
+    if (!columns.contains('original_search_metadata')) {
+      _db.execute(
+        'ALTER TABLE comics ADD COLUMN original_search_metadata TEXT',
       );
     }
     if (File(FilePath.join(App.dataPath, 'local_path')).existsSync()) {
@@ -523,7 +561,17 @@ class LocalManager with ChangeNotifier {
       ..addAll(comic.incompleteChapters);
     downloaded.removeWhere(incomplete.containsKey);
     _db.execute(
-      'INSERT OR REPLACE INTO comics (id, title, subtitle, tags, directory, chapters, cover, comic_type, downloadedChapters, created_at, incomplete_pages) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);',
+      '''
+      INSERT INTO comics (
+        id, title, subtitle, tags, directory, chapters, cover, comic_type,
+        downloadedChapters, created_at, incomplete_pages
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id, comic_type) DO UPDATE SET
+        title = excluded.title, subtitle = excluded.subtitle, tags = excluded.tags,
+        directory = excluded.directory, chapters = excluded.chapters,
+        cover = excluded.cover, downloadedChapters = excluded.downloadedChapters,
+        created_at = excluded.created_at, incomplete_pages = excluded.incomplete_pages;
+      ''',
       [
         id ?? comic.id,
         comic._title,
@@ -564,20 +612,106 @@ class LocalManager with ChangeNotifier {
     remove(comic.id, comic.comicType);
   }
 
-  List<LocalComic> getComics(LocalSortType sortType) {
-    var res = _db.select('''
-      SELECT * FROM comics
-      ORDER BY
-        ${sortType.value == 'name' ? 'title' : 'created_at'}
-        ${sortType.value == 'time_asc' ? 'ASC' : 'DESC'}
-      ;
-    ''');
-    final comics = res.map((row) => LocalComic.fromRow(row)).toList();
-    if (sortType == LocalSortType.name &&
-        MetadataStore.appOrNull?.hasBindings == true) {
-      comics.sort((a, b) => b.title.compareTo(a.title));
+  List<LocalComic> getComics(LocalSortType sortType) =>
+      search('', sortType: sortType);
+
+  List<LocalComicCategory> get comicCategories => _db
+      .select('SELECT id, name FROM local_comic_categories ORDER BY id')
+      .map((row) => (id: row['id'] as int, name: row['name'] as String))
+      .toList();
+
+  int? createComicCategory(String name) {
+    name = name.trim();
+    if (name.isEmpty) return null;
+    _db.execute(
+      '''
+      INSERT INTO local_comic_categories (name) VALUES (?)
+      ON CONFLICT(name) DO NOTHING;
+    ''',
+      [name],
+    );
+    if (_db.updatedRows == 0) return null;
+    final id = _db.lastInsertRowId;
+    notifyListeners();
+    return id;
+  }
+
+  bool renameComicCategory(int id, String name) {
+    name = name.trim();
+    if (name.isEmpty) return false;
+    _db.execute(
+      'UPDATE OR IGNORE local_comic_categories SET name = ? WHERE id = ?',
+      [name, id],
+    );
+    if (_db.updatedRows == 0) return false;
+    notifyListeners();
+    return true;
+  }
+
+  void deleteComicCategory(int id) {
+    _db.execute('DELETE FROM local_comic_categories WHERE id = ?', [id]);
+    notifyListeners();
+  }
+
+  void moveComicsToCategory(List<LocalComic> comics, int categoryId) {
+    final storedId = categoryId == uncategorized ? null : categoryId;
+    _db.execute('BEGIN');
+    try {
+      for (final comic in comics) {
+        _db.execute(
+          'UPDATE comics SET category_id = ? WHERE id = ? AND comic_type = ?',
+          [storedId, comic.id, comic.comicType.value],
+        );
+      }
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
     }
-    return comics;
+    notifyListeners();
+  }
+
+  void updateImportedMetadata(
+    String id, {
+    required List<String> tags,
+    required String author,
+  }) {
+    final identity = [id, ComicType.local.value];
+    final row = _db.select('''
+      SELECT subtitle, tags, original_search_metadata FROM comics
+      WHERE id = ? AND comic_type = ?;
+    ''', identity).firstOrNull;
+    if (row == null) return;
+
+    // 重选条目时用最新刮削结果替换上次补入的内容。
+    final raw = row['original_search_metadata'] as String?;
+    final original = raw == null
+        ? {
+            'subtitle': row['subtitle'] as String,
+            'tags': jsonDecode(row['tags'] as String),
+          }
+        : jsonDecode(raw) as Map<String, dynamic>;
+    final subtitle = original['subtitle'] as String;
+    final originalTags = (original['tags'] as List).cast<String>();
+    final seen = {for (final tag in originalTags) tag.trim().toLowerCase()};
+    final mergedTags = [
+      ...originalTags,
+      for (final tag in tags)
+        if (seen.add(tag.trim().toLowerCase())) tag,
+    ];
+    _db.execute(
+      '''
+      UPDATE comics SET subtitle = ?, tags = ?, original_search_metadata = ?
+      WHERE id = ? AND comic_type = ?;
+      ''',
+      [
+        subtitle.trim().isEmpty ? author : subtitle,
+        jsonEncode(mergedTags),
+        raw ?? jsonEncode(original),
+        ...identity,
+      ],
+    );
+    notifyListeners();
   }
 
   LocalComic? find(String id, ComicType comicType) {
@@ -628,30 +762,146 @@ class LocalManager with ChangeNotifier {
     return LocalComic.fromRow(res.first);
   }
 
-  List<LocalComic> search(String keyword) {
-    if (MetadataStore.appOrNull?.hasBindings == true) {
-      final needle = keyword.toLowerCase();
-      return _db
-          .select('SELECT * FROM comics ORDER BY created_at DESC')
-          .map((row) => LocalComic.fromRow(row))
-          .where(
-            (comic) =>
-                comic.title.toLowerCase().contains(needle) ||
-                comic.subtitle.toLowerCase().contains(needle) ||
-                comic.tags.any((tag) => tag.toLowerCase().contains(needle)),
-          )
-          .toList();
-    }
+  List<LocalComic> search(
+    String keyword, {
+    LocalSortType sortType = LocalSortType.timeDesc,
+    int categoryId = allCategories,
+    Iterable<String> tags = const [],
+  }) {
+    final category = _categoryFilter(categoryId);
+    final hasMetadata = MetadataStore.appOrNull?.hasBindings == true;
+    final filter = hasMetadata
+        ? (sql: '', parameters: const <Object?>[])
+        : _searchFilter(keyword, tags);
     final res = _db.select(
       '''
       SELECT * FROM comics
-      WHERE title LIKE ? OR tags LIKE ? OR subtitle LIKE ?
-      ORDER BY created_at DESC;
+      WHERE 1${category.sql}${filter.sql}
+      ORDER BY
+        ${sortType == LocalSortType.name ? 'title' : 'created_at'}
+        ${sortType == LocalSortType.timeAsc ? 'ASC' : 'DESC'}, id, comic_type;
     ''',
-      ['%$keyword%', '%$keyword%', '%$keyword%'],
+      [...category.parameters, ...filter.parameters],
     );
-    return res.map((row) => LocalComic.fromRow(row)).toList();
+    final comics = res.map((row) => LocalComic.fromRow(row));
+    if (!hasMetadata) return comics.toList();
+
+    final needle = keyword.trim().toLowerCase();
+    final selectedTags = tags
+        .map((tag) => tag.trim().toLowerCase())
+        .where((tag) => tag.isNotEmpty)
+        .toSet();
+    final matches = comics.where((comic) {
+      final comicTags = comic.tags;
+      if (!comic.title.toLowerCase().contains(needle) &&
+          !comic.subtitle.toLowerCase().contains(needle) &&
+          !comicTags.any((tag) => tag.toLowerCase().contains(needle))) {
+        return false;
+      }
+      final labels = comicTags
+          .map(libraryTagLabel)
+          .nonNulls
+          .map((tag) => tag.toLowerCase())
+          .toSet();
+      return selectedTags.every(labels.contains);
+    }).toList();
+    if (sortType == LocalSortType.name) {
+      matches.sort((a, b) => b.title.compareTo(a.title));
+    }
+    return matches;
   }
+
+  Future<Res<List<LocalComic>>> searchPage(
+    int page, {
+    String keyword = '',
+    Iterable<String> tags = const [],
+  }) async {
+    if (page < 1) return const Res([], subData: 1);
+    if (MetadataStore.appOrNull?.hasBindings == true) {
+      final comics = search(keyword, tags: tags);
+      final maxPage = comics.isEmpty
+          ? 1
+          : (comics.length + _searchPageSize - 1) ~/ _searchPageSize;
+      return Res(
+        comics
+            .skip((page - 1) * _searchPageSize)
+            .take(_searchPageSize)
+            .toList(),
+        subData: maxPage,
+      );
+    }
+
+    final filter = _searchFilter(keyword, tags);
+    final countRow = _db
+        .select(
+          'SELECT COUNT(*) FROM comics WHERE 1${filter.sql}',
+          filter.parameters,
+        )
+        .single;
+    final count = countRow[0] as int;
+    final maxPage = count == 0
+        ? 1
+        : (count + _searchPageSize - 1) ~/ _searchPageSize;
+    if (page > maxPage) return Res([], subData: maxPage);
+
+    final rows = _db.select(
+      '''
+      SELECT * FROM comics
+      WHERE 1${filter.sql}
+      ORDER BY created_at DESC, id, comic_type
+      LIMIT ? OFFSET ?;
+      ''',
+      [...filter.parameters, _searchPageSize, (page - 1) * _searchPageSize],
+    );
+    return Res(rows.map(LocalComic.fromRow).toList(), subData: maxPage);
+  }
+
+  ({String sql, List<Object?> parameters}) _searchFilter(
+    String keyword,
+    Iterable<String> tags,
+  ) => librarySearchFilter(
+    titleColumn: 'title',
+    authorColumn: 'subtitle',
+    tagsColumn: 'tags',
+    keyword: keyword,
+    tags: tags,
+  );
+
+  List<String> availableTags(int categoryId) {
+    if (MetadataStore.appOrNull?.hasBindings == true) {
+      final labels = <String, String>{};
+      for (final comic in search('', categoryId: categoryId)) {
+        for (final tag in comic.tags) {
+          final label = libraryTagLabel(tag);
+          if (label != null) {
+            labels.putIfAbsent(label.toLowerCase(), () => label);
+          }
+        }
+      }
+      return labels.values.toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    }
+    final category = _categoryFilter(categoryId);
+    return _db
+        .select('''
+      SELECT DISTINCT ${libraryTagSql('t.value')} COLLATE NOCASE AS tag_name
+      FROM comics, json_each(comics.tags) t
+      WHERE tag_name IS NOT NULL AND tag_name <> ''${category.sql}
+      ORDER BY tag_name;
+    ''', category.parameters)
+        .map((row) => row['tag_name'] as String)
+        .toList();
+  }
+
+  ({String sql, List<Object?> parameters}) _categoryFilter(int categoryId) =>
+      switch (categoryId) {
+        allCategories => (sql: '', parameters: const []),
+        uncategorized => (
+          sql: ' AND category_id IS NULL',
+          parameters: const [],
+        ),
+        _ => (sql: ' AND category_id = ?', parameters: [categoryId]),
+      };
 
   Future<List<String>> getImages(String id, ComicType type, Object ep) async {
     if (ep is! String && ep is! int) {
@@ -791,7 +1041,25 @@ class LocalManager with ChangeNotifier {
   }
 
   List<DownloadTask> downloadingTasks = [];
-  Future<void>? downloadTransition;
+  final _cancellingDownloads = Map<DownloadTask, Future<void>>.identity();
+  static const _cancelledDownloadOutputType = 'CancelledDownloadOutput';
+  final _cancelledDownloadOutputs = <String>{};
+  Future<void>? _downloadTransition;
+
+  Iterable<DownloadTask> get downloadsWithUnfinishedOutput =>
+      downloadingTasks.followedBy(_cancellingDownloads.keys);
+
+  Iterable<String> get cancelledDownloadOutputs => _cancelledDownloadOutputs;
+
+  Future<void>? get downloadTransition {
+    final previous = _downloadTransition;
+    if (_cancellingDownloads.isEmpty) return previous;
+    return Future.wait([
+      ?previous,
+      ..._cancellingDownloads.values,
+    ]).then<void>((_) {});
+  }
+
   int _downloadCommand = 0;
   DownloadTask? get currentDownloadTask => downloadingTasks
       .where((task) => !task.isAwaitingMissingPages)
@@ -799,7 +1067,7 @@ class LocalManager with ChangeNotifier {
 
   Future<void> retainIncompleteTask(DownloadTask task) async {
     _writeComic(task.toLocalComic(), null);
-    downloadTransition = task.pendingCleanup;
+    _downloadTransition = task.pendingCleanup;
     currentDownloadTask?.resume();
     notifyListeners();
     await saveCurrentDownloadingTasks();
@@ -840,22 +1108,86 @@ class LocalManager with ChangeNotifier {
     if (name.length > comicDirectoryMaxLength) {
       name = name.substring(0, comicDirectoryMaxLength);
     }
-    return DocumentImportSession.allocateDirectory(path, name);
+    final directory = DocumentImportSession.allocateDirectory(path, name);
+    _cancelledDownloadOutputs.removeWhere(
+      (output) => p.equals(output, directory.path),
+    );
+    return directory;
   }
 
-  void completeTask(DownloadTask task) {
-    add(task.toLocalComic());
-    downloadingTasks.remove(task);
+  Future<void> completeTask(DownloadTask task) async {
+    await add(task.toLocalComic());
+    final index = downloadingTasks.indexWhere(
+      (entry) => identical(entry, task),
+    );
+    if (index < 0) return;
+    downloadingTasks.removeAt(index);
     notifyListeners();
-    saveCurrentDownloadingTasks();
+    try {
+      await saveCurrentDownloadingTasks();
+    } catch (_) {
+      downloadingTasks.insert(index, task);
+      notifyListeners();
+      rethrow;
+    }
+    _downloadTransition = task.pendingCleanup;
     currentDownloadTask?.resume();
   }
 
   void removeTask(DownloadTask task) {
+    final index = downloadingTasks.indexWhere(
+      (entry) => identical(entry, task),
+    );
+    if (index < 0) return;
     _downloadCommand++;
-    downloadingTasks.remove(task);
+    downloadingTasks.removeAt(index);
     notifyListeners();
-    saveCurrentDownloadingTasks();
+    if (!_cancellingDownloads.containsKey(task)) saveCurrentDownloadingTasks();
+  }
+
+  Future<void> cancelTask(
+    DownloadTask task, {
+    required Future<void>? stopped,
+    required Future<void> Function(String output) cleanOutput,
+  }) {
+    final done = Completer<void>();
+    _cancellingDownloads[task] = done.future;
+    removeTask(task);
+    done.complete(() async {
+      var checkpointSaved = false;
+      try {
+        final initialOutput = task.path;
+        // 清理前同时等待旧任务停写和取消状态落盘。
+        await Future.wait([
+          saveCurrentDownloadingTasks().then((_) {
+            checkpointSaved = true;
+          }),
+          ?stopped,
+        ]);
+        final output = task.path;
+        if (output != null && output.isNotEmpty) {
+          if (output != initialOutput) await saveCurrentDownloadingTasks();
+          await cleanOutput(output);
+        }
+      } catch (error, stack) {
+        final output = task.path;
+        if (output != null && output.isNotEmpty) {
+          _cancelledDownloadOutputs.add(output);
+        }
+        Log.error('Download cancellation', error, stack);
+      } finally {
+        _cancellingDownloads.remove(task);
+        final output = task.path;
+        if (!checkpointSaved || (output != null && output.isNotEmpty)) {
+          try {
+            await saveCurrentDownloadingTasks();
+          } catch (error, stack) {
+            Log.error('Download checkpoint', error, stack);
+          }
+        }
+      }
+    }());
+    return done.future;
   }
 
   void moveToFirst(DownloadTask task) {
@@ -877,27 +1209,46 @@ class LocalManager with ChangeNotifier {
   Future<void> get pendingDownloadTaskWrites => _downloadTaskWrites;
 
   Future<void> saveCurrentDownloadingTasks() {
-    final snapshot = jsonEncode(
-      downloadingTasks.map((task) => task.toJson()).toList(),
-    );
+    final cancelledOutputs = {
+      ..._cancelledDownloadOutputs,
+      for (final task in _cancellingDownloads.keys)
+        if (task.path case final String output when output.isNotEmpty) output,
+    };
+    final snapshot = jsonEncode([
+      for (final task in downloadingTasks) task.toJson(),
+      for (final output in cancelledOutputs)
+        {'type': _cancelledDownloadOutputType, 'path': output},
+    ]);
     final file = File(FilePath.join(App.dataPath, 'downloading_tasks.json'));
     return _downloadTaskWrites = _downloadTaskWrites
         .catchError((Object error, StackTrace stack) {
           Log.error('Download checkpoint', error, stack);
         })
-        .then((_) => file.writeAsString(snapshot, flush: true))
-        .then<void>((_) {});
+        .then((_) async {
+          if (snapshot == '[]' && !await file.exists()) return;
+          final temporary = File('${file.path}.new');
+          await temporary.writeAsString(snapshot, flush: true);
+          await temporary.rename(file.path);
+        });
   }
 
   void restoreDownloadingTasks() {
     var file = File(FilePath.join(App.dataPath, 'downloading_tasks.json'));
     if (file.existsSync()) {
       try {
-        var tasks = jsonDecode(file.readAsStringSync());
-        for (var e in tasks) {
-          var task = DownloadTask.fromJson(e);
-          if (task != null) {
-            downloadingTasks.add(task);
+        final entries = jsonDecode(file.readAsStringSync()) as List;
+        for (final entry in entries.whereType<Map<String, dynamic>>()) {
+          if (entry['type'] == _cancelledDownloadOutputType) {
+            if (entry['path'] case final String output when output.isNotEmpty) {
+              _cancelledDownloadOutputs.add(output);
+            }
+            continue;
+          }
+          try {
+            final task = DownloadTask.fromJson(entry);
+            if (task != null) downloadingTasks.add(task);
+          } catch (error, stack) {
+            Log.error('Download checkpoint', error, stack);
           }
         }
       } catch (e) {

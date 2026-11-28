@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -33,12 +34,12 @@ class AdvancedSettingsState extends State<AdvancedSettings> {
             ComicSourceManager().reload();
           },
         ).toSliver(),
-        CallbackSetting(
-          title: "Open Log".tl,
-          callback: () {
+        ListTile(
+          title: Text("Open Log".tl),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: () {
             context.to(() => const LogsPage());
           },
-          actionTitle: 'Open'.tl,
         ).toSliver(),
         SwitchSetting(
           title: "Ignore Certificate Errors".tl,
@@ -69,6 +70,7 @@ class AdvancedSettingsState extends State<AdvancedSettings> {
                 ),
               ),
               TextButton(
+                style: actionButtonStyle,
                 onPressed: () {
                   try {
                     var res = JsEngine().runCode(controller.text, "<debug>");

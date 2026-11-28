@@ -1,9 +1,15 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/foundation/app_page_route.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
-import 'package:url_launcher/url_launcher.dart';
 
+import 'google_drive_login.dart';
 import 'token_import.dart';
 import 'openlist_login.dart';
 import 'quark_login.dart';
@@ -14,24 +20,29 @@ Future<StorageAccount?> showStorageAccountEditor(
   BuildContext context, {
   StorageAccount? initial,
   RemoteStorageAccounts? accounts,
+  bool useRootNavigator = true,
 }) async {
   final storage = accounts ?? RemoteStorageAccounts.instance;
-  final result = await Navigator.of(context, rootNavigator: true)
-      .push<StorageAccount>(
-        MaterialPageRoute(
-          builder: (_) => initial == null
-              ? _StorageProviderPage(accounts: storage)
-              : _StorageAccountPage(
-                  initial: initial,
-                  accounts: storage,
-                  driver: initial.backend == StorageBackend.webdav
-                      ? 'WebDAV'
-                      : initial.driver == 'QuarkOpen'
-                      ? 'Quark'
-                      : initial.driver,
-                ),
-        ),
-      );
+  final page = initial == null
+      ? _StorageProviderPage(accounts: storage)
+      : _StorageAccountPage(
+          initial: initial,
+          accounts: storage,
+          driver: initial.backend == StorageBackend.webdav
+              ? 'WebDAV'
+              : initial.driver == 'QuarkOpen'
+              ? 'Quark'
+              : initial.driver,
+        );
+  final result = useRootNavigator
+      ? await Navigator.of(
+          context,
+          rootNavigator: true,
+        ).push<StorageAccount>(AppPageRoute(builder: (_) => page))
+      : await context.to<StorageAccount>(
+          () => page,
+          animatePreviousPage: false,
+        );
   if (result == null) return null;
   var saved = await storage.save(result);
   if (saved.statusMessage != null) return saved;
@@ -115,6 +126,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
       context,
       initial: initial,
       accounts: widget.accounts,
+      useRootNavigator: false,
     );
     if (mounted) setState(() {});
     if (!mounted ||
@@ -146,7 +158,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Cloud Storage Accounts'.tl)),
+    appBar: Appbar(title: Text('Cloud Storage Accounts'.tl)),
     floatingActionButton: FloatingActionButton(
       onPressed: _edit,
       child: const Icon(Icons.add),
@@ -160,7 +172,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  account.statusMessage ??
+                  account.statusMessage?.tl ??
                       '${account.driver.tl} · ${switch (account.status) {
                         StorageAuthorizationStatus.valid => 'Connected'.tl,
                         StorageAuthorizationStatus.invalid => 'Authorization invalid'.tl,
@@ -196,7 +208,7 @@ class _StorageProviderPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Add Cloud Storage Account'.tl)),
+    appBar: Appbar(title: Text('Add Cloud Storage Account'.tl)),
     body: SafeArea(
       child: Align(
         alignment: Alignment.topCenter,
@@ -211,22 +223,19 @@ class _StorageProviderPage extends StatelessWidget {
                     'WebDAV' =>
                       'Connect with a server address, username and password.'
                           .tl,
-                    'Quark' => 'Log in to authorize or enter a Cookie.'.tl,
                     'GoogleDrive' =>
-                      'Get a token from OpenList, then enter it manually.'.tl,
-                    _ => 'Log in to authorize or enter tokens.'.tl,
+                      'Connect with your own Google OAuth credentials.'.tl,
+                    _ => 'Log in to authorize and save automatically.'.tl,
                   }),
-                  trailing: const Icon(Icons.chevron_right),
+                  trailing: const Icon(Icons.arrow_right),
                   onTap: () async {
-                    final result = await Navigator.of(context)
-                        .push<StorageAccount>(
-                          MaterialPageRoute(
-                            builder: (_) => _StorageAccountPage(
-                              accounts: accounts,
-                              driver: driver,
-                            ),
-                          ),
-                        );
+                    final result = await context.to<StorageAccount>(
+                      () => _StorageAccountPage(
+                        accounts: accounts,
+                        driver: driver,
+                      ),
+                      animatePreviousPage: false,
+                    );
                     if (context.mounted && result != null) {
                       Navigator.pop(context, result);
                     }
@@ -276,6 +285,16 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
   late final TextEditingController _accessToken = TextEditingController(
     text: _tokenValue('access_token', 'AccessToken'),
   );
+  late final Map<String, dynamic> _googleCredentials =
+      _isGoogleDrive && _authorization['use_online_api'] == false
+      ? normalizeOpenListAuthorization(_authorization, driver: _driver)
+      : const {};
+  late final TextEditingController _clientId = TextEditingController(
+    text: _googleCredentials['client_id'] as String?,
+  );
+  late final TextEditingController _clientSecret = TextEditingController(
+    text: _googleCredentials['client_secret'] as String?,
+  );
   late final TextEditingController _refreshToken = TextEditingController(
     text: _tokenValue('refresh_token', 'RefreshToken'),
   );
@@ -283,15 +302,25 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
     text: widget.initial?.authorization['cookie'] as String?,
   );
   String get _driver => widget.driver;
+  bool get _isGoogleDrive => _driver == 'GoogleDrive';
+  bool get _hasProviderLogin =>
+      _driver == 'Quark' || openListLoginDrivers.containsKey(_driver);
+  bool get _autoSaveAfterLogin =>
+      _isGoogleDrive || (widget.initial == null && _hasProviderLogin);
   String? _error;
   bool _loggingIn = false;
+  CancelToken? _googleLogin;
+
   @override
   void dispose() {
+    _googleLogin?.cancel();
     _name.dispose();
     _url.dispose();
     _user.dispose();
     _password.dispose();
     _accessToken.dispose();
+    _clientId.dispose();
+    _clientSecret.dispose();
     _refreshToken.dispose();
     _cookie.dispose();
     super.dispose();
@@ -301,9 +330,8 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
   Widget build(BuildContext context) {
     final webdav = _driver == 'WebDAV';
     final quark = _driver == 'Quark';
-    final hasLogin = quark || openListLoginDrivers.containsKey(_driver);
     return Scaffold(
-      appBar: AppBar(
+      appBar: Appbar(
         title: Text(
           (widget.initial == null
                   ? 'Add @provider Account'
@@ -312,150 +340,152 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
         ),
       ),
       body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
-                  child: ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _name,
+                    readOnly: _isGoogleDrive && _loggingIn,
+                    decoration: InputDecoration(labelText: 'Name'.tl),
+                  ),
+                  const SizedBox(height: 16),
+                  if (webdav) ...[
+                    TextField(
+                      controller: _url,
+                      decoration: InputDecoration(labelText: 'URL'.tl),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _user,
+                      decoration: InputDecoration(labelText: 'Username'.tl),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _password,
+                      obscureText: true,
+                      decoration: InputDecoration(labelText: 'Password'.tl),
+                    ),
+                  ] else ...[
+                    if (_isGoogleDrive) ...[
                       TextField(
-                        controller: _name,
-                        decoration: InputDecoration(labelText: 'Name'.tl),
+                        controller: _clientId,
+                        readOnly: _loggingIn,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(labelText: 'Client ID'.tl),
                       ),
                       const SizedBox(height: 16),
-                      if (webdav) ...[
-                        TextField(
-                          controller: _url,
-                          decoration: InputDecoration(labelText: 'URL'.tl),
+                      TextField(
+                        controller: _clientSecret,
+                        readOnly: _loggingIn,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(
+                          labelText: 'Client Secret'.tl,
                         ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _user,
-                          decoration: InputDecoration(labelText: 'Username'.tl),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _password,
-                          obscureText: true,
-                          decoration: InputDecoration(labelText: 'Password'.tl),
-                        ),
-                      ] else ...[
-                        if (hasLogin) ...[
-                          const SizedBox(height: 16),
-                          SizedBox(
-                            width: double.infinity,
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(0, 48),
-                              ),
-                              onPressed: _loggingIn ? null : _login,
-                              icon: const Icon(Icons.login),
-                              label: Text('Log in and authorize'.tl),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                        ],
-                        if (quark)
-                          TextField(
-                            controller: _cookie,
-                            obscureText: true,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            decoration: InputDecoration(labelText: 'Cookie'.tl),
-                          )
-                        else ...[
-                          if (_driver == '115 Open') ...[
-                            TextField(
-                              controller: _accessToken,
-                              decoration: InputDecoration(
-                                labelText: 'Access Token'.tl,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                          ],
-                          TextField(
-                            controller: _refreshToken,
-                            onChanged: _driver == '115 Open'
-                                ? null
-                                : (_) => _accessToken.clear(),
-                            decoration: InputDecoration(
-                              labelText: 'Refresh Token'.tl,
-                            ),
-                          ),
-                          if (!hasLogin) ...[
-                            Text(
-                              'Use parameters provided by OpenList on the token page, then fill in the required tokens.'
-                                  .tl,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            TextButton.icon(
-                              onPressed: () => launchUrl(
-                                Uri.parse('https://api.oplist.org/'),
-                                mode: LaunchMode.externalApplication,
-                              ),
-                              icon: const Icon(Icons.open_in_new),
-                              label: Text('Open OpenList token page'.tl),
-                            ),
-                          ],
-                        ],
-                      ],
-                      if (_error != null) ...[
-                        const SizedBox(height: 16),
+                      ),
+                    ],
+                    if (_hasProviderLogin) ...[
+                      const SizedBox(height: 16),
+                      if (_googleLogin != null) ...[
                         Text(
-                          _error!.tl,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
+                          'Finish Google authorization in the browser, then return here.'
+                              .tl,
+                        ),
+                        TextButton(
+                          onPressed: () => _googleLogin?.cancel(),
+                          child: Text('Cancel'.tl),
+                        ),
+                      ] else
+                        OutlinedButton.icon(
+                          style: actionButtonStyle,
+                          onPressed: _loggingIn
+                              ? null
+                              : _isGoogleDrive
+                              ? _loginGoogleDrive
+                              : _login,
+                          icon: const Icon(Icons.login),
+                          label: Text('Log in and authorize'.tl),
+                        ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (!_autoSaveAfterLogin) ...[
+                      if (quark)
+                        TextField(
+                          controller: _cookie,
+                          obscureText: true,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          decoration: InputDecoration(labelText: 'Cookie'.tl),
+                        )
+                      else ...[
+                        if (_driver == '115 Open') ...[
+                          TextField(
+                            controller: _accessToken,
+                            decoration: InputDecoration(
+                              labelText: 'Access Token'.tl,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                        TextField(
+                          controller: _refreshToken,
+                          onChanged: _driver == '115 Open'
+                              ? null
+                              : (_) => _accessToken.clear(),
+                          decoration: InputDecoration(
+                            labelText: 'Refresh Token'.tl,
                           ),
                         ),
                       ],
                     ],
-                  ),
-                ),
-              ),
-            ),
-            const Divider(height: 1),
-            Center(
-              heightFactor: 1,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 640),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52),
+                  ],
+                  if (_error != null) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      _error!.tl,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
                       ),
-                      onPressed: _loggingIn ? null : _save,
-                      child: Text('Save and test connection'.tl),
                     ),
-                  ),
-                ),
+                  ],
+                  if (!_autoSaveAfterLogin) ...[
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        style: actionButtonStyle,
+                        onPressed: _loggingIn ? null : _save,
+                        child: Text('Save and test connection'.tl),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  void _save() {
+  void _save({String? refreshToken}) {
     final webdav = _driver == 'WebDAV';
     final quark = _driver == 'Quark';
     try {
-      final name = _name.text.trim().isEmpty ? _driver.tl : _name.text.trim();
-      if (widget.accounts.isNameInUse(name, excludingId: widget.initial?.id)) {
-        throw FormatException('An account with this name already exists.'.tl);
-      }
+      final name = _validatedName();
       if (quark) {
         if (_cookie.text.trim().isEmpty) {
           throw const FormatException('Cookie is required');
         }
-      } else if (!webdav) {
+      } else if (!webdav && !_isGoogleDrive) {
         final clientId =
             _authorization['ClientID'] ?? _authorization['client_id'];
         final clientSecret =
@@ -482,7 +512,9 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           : buildOpenListAuthorization(
               driver: _driver,
               accessToken: _accessToken.text,
-              refreshToken: _refreshToken.text,
+              refreshToken: refreshToken ?? _refreshToken.text,
+              clientId: _isGoogleDrive ? _clientId.text : '',
+              clientSecret: _isGoogleDrive ? _clientSecret.text : '',
               cookie: _cookie.text,
               authorization: _authorization,
             );
@@ -493,6 +525,7 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           backend: webdav ? StorageBackend.webdav : StorageBackend.openlist,
           driver: webdav ? widget.initial?.driver ?? 'webdav' : _driver,
           name: name,
+          oauthCallbackUrl: widget.initial?.oauthCallbackUrl ?? '',
           authorization: auth,
         ),
       );
@@ -501,7 +534,84 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
     }
   }
 
+  String _validatedName() {
+    final name = _name.text.trim().isEmpty ? _driver.tl : _name.text.trim();
+    if (widget.accounts.isNameInUse(name, excludingId: widget.initial?.id)) {
+      throw const FormatException('An account with this name already exists.');
+    }
+    return name;
+  }
+
+  Future<void> _loginGoogleDrive() async {
+    try {
+      _validatedName();
+      final clientId = _clientId.text.trim();
+      final clientSecret = _clientSecret.text.trim();
+      if (clientId.isEmpty || clientSecret.isEmpty) {
+        throw const FormatException('Client ID and Client Secret are required');
+      }
+      final callback = googleDriveCallbackUri(
+        widget.initial?.oauthCallbackUrl ?? '',
+      );
+      final cancelToken = callback == googleDriveDefaultCallback
+          ? null
+          : CancelToken();
+      setState(() {
+        _error = null;
+        _loggingIn = true;
+        _googleLogin = cancelToken;
+      });
+      final String? refreshToken;
+      if (cancelToken == null) {
+        final authorization = await showOpenListLogin(
+          context,
+          driver: _driver,
+          clientId: clientId,
+          clientSecret: clientSecret,
+        );
+        refreshToken = authorization?['refresh_token'] as String?;
+      } else {
+        refreshToken = await authorizeGoogleDrive(
+          callback: callback,
+          clientId: clientId,
+          clientSecret: clientSecret,
+          cancelToken: cancelToken,
+        );
+      }
+      if (mounted &&
+          cancelToken?.isCancelled != true &&
+          refreshToken != null &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _save(refreshToken: refreshToken);
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on PlatformException {
+      if (mounted) {
+        setState(
+          () => _error = _googleLogin == null
+              ? 'Unable to start authorization'
+              : 'Unable to open the browser.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _googleLogin = null;
+          _loggingIn = false;
+        });
+      }
+    }
+  }
+
   Future<void> _login() async {
+    if (_autoSaveAfterLogin) {
+      final name = _name.text.trim().isEmpty ? _driver.tl : _name.text.trim();
+      if (widget.accounts.isNameInUse(name)) {
+        setState(() => _error = 'An account with this name already exists.'.tl);
+        return;
+      }
+    }
     setState(() {
       _loggingIn = true;
       _error = null;
@@ -512,6 +622,7 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           : await showOpenListLogin(context, driver: _driver);
       if (mounted && authorization != null) {
         _applyAuthorization({..._authorization, ...authorization});
+        if (_autoSaveAfterLogin) _save();
       }
     } catch (error) {
       if (mounted) {

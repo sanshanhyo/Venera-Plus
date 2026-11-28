@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -83,7 +85,7 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text('Select Remote Directory'.tl)),
+    appBar: Appbar(title: Text('Select Remote Directory'.tl)),
     body: SafeArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -152,9 +154,7 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
                 ),
                 const SizedBox(width: 16),
                 FilledButton(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(112, 52),
-                  ),
+                  style: actionButtonStyle,
                   onPressed: !widget.multiSelect && _selected.isEmpty
                       ? null
                       : () =>

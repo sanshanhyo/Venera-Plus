@@ -102,7 +102,7 @@ class History implements Comic {
   String? chapterTitle;
   String? groupTitle;
 
-  /// Cumulative foreground reading time for this comic.
+  /// 历史记录中的兼容时长；阅读统计独立保存在 reading_stats 表中。
   int readDurationMs;
 
   ReadingProgress? readingProgress;
@@ -313,6 +313,39 @@ ReadingProgress? _readReadingProgress(Object? value) {
   return ReadingProgress.fromJson(value is String ? jsonDecode(value) : value);
 }
 
+class ReadingStats {
+  const ReadingStats({
+    required this.id,
+    required this.type,
+    required String title,
+    required String subtitle,
+    required this.readDurationMs,
+  }) : _title = title,
+       _subtitle = subtitle;
+
+  ReadingStats.fromRow(Row row)
+    : id = row['id'] as String,
+      type = ComicType(row['type'] as int),
+      _title = row['title'] as String,
+      _subtitle = row['subtitle'] as String,
+      readDurationMs = row['read_duration_ms'] as int;
+
+  final String id;
+  final ComicType type;
+  final String _title;
+  final String _subtitle;
+  final int readDurationMs;
+
+  MetadataBinding? get _metadata => MetadataStore.lookupApp(type.sourceKey, id);
+
+  String get title => _metadata?.result.title ?? _title;
+
+  String get subtitle {
+    final authors = _metadata?.result.authors;
+    return authors?.isNotEmpty == true ? authors!.join(', ') : _subtitle;
+  }
+}
+
 typedef HistoryReadingProgressCatalogResolver =
     Future<bool> Function(String recordKey, ReadingCatalog catalog);
 
@@ -335,6 +368,8 @@ void notifyHistoryDataChanged() => _historyDataChangedHandler?.call();
 
 typedef _HistoryWriteResult = ({History history, bool matchesInputCatalog});
 
+typedef HistoryPageProgress = ({int page, int? maxPage});
+
 class HistoryManager with ChangeNotifier {
   static HistoryManager? cache;
 
@@ -352,6 +387,13 @@ class HistoryManager with ChangeNotifier {
   int get length => _db.select("select count(*) from history;").first[0] as int;
 
   static String _historyKey(String id, ComicType type) => "${type.value}:$id";
+
+  static String historyKey(String id, ComicType type) => _historyKey(id, type);
+
+  static const _readingProgressBatchSize = 400;
+
+  static bool isCompletedProgress(HistoryPageProgress? progress) =>
+      progress != null && progress.page == progress.maxPage;
 
   /// Cache of history keys (type:id). Improves the performance of find operations.
   Map<String, bool>? _cachedHistoryKeys;
@@ -378,7 +420,27 @@ class HistoryManager with ChangeNotifier {
     if (isInitialized) notifyListeners();
   }
 
+  bool _closed = false;
+  final Set<Future<void>> _pendingReadJobs = {};
+
+  Future<void> waitForPendingReads() async {
+    while (_pendingReadJobs.isNotEmpty) {
+      await Future.wait(_pendingReadJobs.toList(growable: false));
+    }
+  }
+
+  Future<T> _trackPendingRead<T>(Future<T> Function() start) {
+    final read = start();
+    late final Future<void> tracker;
+    tracker = read.then<void>((_) {}, onError: (_, _) {}).whenComplete(() {
+      _pendingReadJobs.remove(tracker);
+    });
+    _pendingReadJobs.add(tracker);
+    return read;
+  }
+
   Future<void> init() async {
+    await waitForPendingReads();
     if (isInitialized) {
       return;
     }
@@ -394,6 +456,7 @@ class HistoryManager with ChangeNotifier {
     clearExpiredHistory(
       (appdata.settings['historyRetentionDays'] as num?)?.round() ?? 0,
     );
+    _closed = false;
     isInitialized = true;
     _metadataStore = MetadataStore.appOrNull;
     _metadataStore?.addListener(_onMetadataChanged);
@@ -480,6 +543,24 @@ class HistoryManager with ChangeNotifier {
       );
       db.execute(
         '''
+        INSERT INTO reading_stats (id, type, title, subtitle, time, read_duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id, type) DO UPDATE SET
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          time = MAX(reading_stats.time, excluded.time);
+        ''',
+        [
+          item.id,
+          item.type.value,
+          item.storedTitle,
+          item.storedSubtitle,
+          time,
+          _maxInt(item.readDurationMs, existing?.readDurationMs ?? 0),
+        ],
+      );
+      db.execute(
+        '''
         INSERT OR REPLACE INTO history (
           id, title, subtitle, cover, time, type, ep, page, readEpisode,
           max_page, chapter_group, read_duration_ms, reading_progress,
@@ -507,9 +588,39 @@ class HistoryManager with ChangeNotifier {
     return _readPersistedHistory(db, item)!;
   }
 
-  static History _writeReadDuration(Database db, History item, int durationMs) {
+  static History? _writeReadDuration(
+    Database db,
+    History item,
+    int durationMs, {
+    required bool writeHistory,
+  }) {
     _runWriteTransaction(db, () {
       final existing = _readPersistedHistory(db, item);
+      db.execute(
+        '''
+        INSERT INTO reading_stats (id, type, title, subtitle, time, read_duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id, type) DO UPDATE SET
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          time = MAX(reading_stats.time, excluded.time),
+          read_duration_ms = reading_stats.read_duration_ms + ?;
+        ''',
+        [
+          item.id,
+          item.type.value,
+          existing?.storedTitle ?? item.storedTitle,
+          existing?.storedSubtitle ?? item.storedSubtitle,
+          _maxInt(
+            item.time.millisecondsSinceEpoch,
+            existing?.time.millisecondsSinceEpoch ?? 0,
+          ),
+          _maxInt(item.readDurationMs, existing?.readDurationMs ?? 0) +
+              durationMs,
+          durationMs,
+        ],
+      );
+      if (!writeHistory) return;
       if (existing != null) {
         db.execute(
           '''
@@ -558,7 +669,7 @@ class HistoryManager with ChangeNotifier {
         ],
       );
     });
-    return _readPersistedHistory(db, item)!;
+    return writeHistory ? _readPersistedHistory(db, item)! : null;
   }
 
   static _HistoryWriteResult _historyWriteResult(
@@ -591,20 +702,24 @@ class HistoryManager with ChangeNotifier {
     });
   }
 
-  static Future<_HistoryWriteResult> _addReadDurationAsync(
+  static Future<_HistoryWriteResult?> _addReadDurationAsync(
     String dbPath,
     History item,
-    int durationMs,
-  ) {
+    int durationMs, {
+    required bool writeHistory,
+  }) {
     return Isolate.run(() {
       final db = openSqliteDatabase(dbPath);
       try {
         db.execute('PRAGMA busy_timeout = 5000;');
         HistorySyncData.ensureSchema(db);
-        return _historyWriteResult(
-          _writeReadDuration(db, item, durationMs),
+        final actual = _writeReadDuration(
+          db,
           item,
+          durationMs,
+          writeHistory: writeHistory,
         );
+        return actual == null ? null : _historyWriteResult(actual, item);
       } finally {
         db.dispose();
       }
@@ -625,6 +740,57 @@ class HistoryManager with ChangeNotifier {
         db.dispose();
       }
     });
+  }
+
+  static Future<Map<String, HistoryPageProgress>>
+  _readReadingProgressBatchAsync(
+    String dbPath,
+    List<({String id, int type})> targets,
+  ) {
+    return Isolate.run(() {
+      final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+      try {
+        db.execute('PRAGMA busy_timeout = 5000;');
+        return _readReadingProgressBatchFromDb(db, targets);
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  static Map<String, HistoryPageProgress> _readReadingProgressBatchFromDb(
+    Database db,
+    List<({String id, int type})> targets,
+  ) {
+    final result = <String, HistoryPageProgress>{};
+    for (
+      var start = 0;
+      start < targets.length;
+      start += _readingProgressBatchSize
+    ) {
+      final end = start + _readingProgressBatchSize < targets.length
+          ? start + _readingProgressBatchSize
+          : targets.length;
+      final chunk = targets.sublist(start, end);
+      final placeholders = List.filled(chunk.length, '(?, ?)').join(', ');
+      final params = <Object>[
+        for (final item in chunk) ...[item.id, item.type],
+      ];
+      final rows = db.select('''
+        WITH target_keys(id, type) AS (VALUES $placeholders)
+        SELECT h.id, h.type, h.page, h.max_page
+        FROM history h
+        JOIN target_keys t ON h.id = t.id AND h.type = t.type;
+      ''', params);
+      for (final row in rows) {
+        final id = row['id'] as String;
+        final typeValue = (row['type'] as num).toInt();
+        final page = (row['page'] as num?)?.toInt() ?? 0;
+        final maxPage = (row['max_page'] as num?)?.toInt();
+        result['$typeValue:$id'] = (page: page, maxPage: maxPage);
+      }
+    }
+    return result;
   }
 
   Future<void> _asyncHistoryQueue = Future.value();
@@ -747,6 +913,7 @@ class HistoryManager with ChangeNotifier {
     int epoch,
     _HistoryWriteResult? result, {
     History? durationTarget,
+    bool notifyChanges = true,
   }) async {
     final key = _historyKey(input.id, input.type);
     while (true) {
@@ -783,8 +950,10 @@ class HistoryManager with ChangeNotifier {
         _mergeHistorySnapshot(actual, queued);
       }
       _cacheHistory(actual, compareCatalogs: false);
-      notifyListeners();
-      notifyHistoryDataChanged();
+      if (notifyChanges) {
+        notifyListeners();
+        notifyHistoryDataChanged();
+      }
       return;
     }
   }
@@ -799,16 +968,26 @@ class HistoryManager with ChangeNotifier {
     final generation = _writeGeneration(key);
     _queuedHistories[key] = snapshot;
     return _enqueueAsyncWrite(() async {
-      if (_writeGeneration(key) != generation || !isInitialized) return;
+      if (!isInitialized) return;
       final epoch = _historyCacheEpoch;
-      final result = await _addReadDurationAsync(_dbPath, snapshot, durationMs);
+      final result = await _addReadDurationAsync(
+        _dbPath,
+        snapshot,
+        durationMs,
+        writeHistory: _writeGeneration(key) == generation,
+      );
       await _applyAsyncHistoryResult(
         snapshot,
         generation,
         epoch,
         result,
         durationTarget: item,
+        notifyChanges: false,
       );
+      if (isInitialized) {
+        notifyListeners();
+        notifyHistoryDataChanged();
+      }
     });
   }
 
@@ -1367,6 +1546,72 @@ class HistoryManager with ChangeNotifier {
     return item;
   }
 
+  Map<String, HistoryPageProgress>? tryFindReadingProgressBatchSync(
+    Iterable<({String id, ComicType type})> targets,
+  ) {
+    if (isInitialized || _closed) return null;
+    final unique = <String, ({String id, int type, ComicType comicType})>{};
+    for (final target in targets) {
+      unique.putIfAbsent(
+        _historyKey(target.id, target.type),
+        () => (id: target.id, type: target.type.value, comicType: target.type),
+      );
+    }
+    if (unique.isEmpty) return const {};
+    return _findReadingProgressBatchFromFind(unique);
+  }
+
+  Future<Map<String, HistoryPageProgress>> findReadingProgressBatchAsync(
+    Iterable<({String id, ComicType type})> targets,
+  ) async {
+    if (_closed) {
+      throw StateError('HistoryManager is closed');
+    }
+    final unique = <String, ({String id, int type, ComicType comicType})>{};
+    for (final target in targets) {
+      unique.putIfAbsent(
+        _historyKey(target.id, target.type),
+        () => (id: target.id, type: target.type.value, comicType: target.type),
+      );
+    }
+    if (unique.isEmpty) return const {};
+    if (!isInitialized) {
+      return _findReadingProgressBatchFromFind(unique);
+    }
+    final queryTargets = [
+      for (final entry in unique.values) (id: entry.id, type: entry.type),
+    ];
+    final persisted = await _trackPendingRead(
+      () => _readReadingProgressBatchAsync(_dbPath, queryTargets),
+    );
+    if (_closed || !isInitialized) {
+      throw StateError('HistoryManager is closed');
+    }
+    for (final key in unique.keys) {
+      final live = _pendingReadingProgress[key] ?? _queuedHistories[key];
+      if (live == null) continue;
+      final existing = persisted[key];
+      persisted[key] = (
+        page: live.page,
+        maxPage: live.maxPage ?? existing?.maxPage,
+      );
+    }
+    return persisted;
+  }
+
+  Map<String, HistoryPageProgress> _findReadingProgressBatchFromFind(
+    Map<String, ({String id, int type, ComicType comicType})> unique,
+  ) {
+    final result = <String, HistoryPageProgress>{};
+    for (final entry in unique.entries) {
+      final item = find(entry.value.id, entry.value.comicType);
+      if (item != null) {
+        result[entry.key] = (page: item.page, maxPage: item.maxPage);
+      }
+    }
+    return result;
+  }
+
   /// Exports sync records for history, historyChapter, and imageFavorite domains.
   ///
   /// Flushes coalesced reading progress and queued writes before sync capture.
@@ -1447,26 +1692,53 @@ class HistoryManager with ChangeNotifier {
 
   int getTotalReadDurationMs() {
     var res = _db.select("""
-      select coalesce(sum(read_duration_ms), 0) from history;
+      select coalesce(sum(read_duration_ms), 0) from reading_stats;
     """);
     return (res.first[0] as num).round();
   }
 
   int countWithReadDuration() {
     var res = _db.select("""
-      select count(*) from history where read_duration_ms > 0;
+      select count(*) from reading_stats where read_duration_ms > 0;
     """);
     return (res.first[0] as num).round();
   }
 
-  List<History> getAllByReadDuration() {
+  List<ReadingStats> getAllByReadDuration() {
     var res = _db.select("""
-      select * from history
+      select * from reading_stats
       where read_duration_ms > 0
       order by read_duration_ms desc, time desc;
     """);
-    return res.map(History.fromRow).toList();
+    return res.map(ReadingStats.fromRow).toList();
   }
+
+  Future<void> clearReadingStatistics() => _enqueueAsyncWrite(() async {
+    var changed = false;
+    _runWriteTransaction(_db, () {
+      // 保留零值身份，避免旧阅读器对象或待保存进度重新导入已清空的时长。
+      _db.execute(
+        'UPDATE reading_stats SET read_duration_ms = 0 WHERE read_duration_ms > 0;',
+      );
+      changed = _db.updatedRows > 0;
+      _db.execute('''
+        UPDATE history SET read_duration_ms = 0, sync_projection = NULL
+        WHERE read_duration_ms > 0;
+        ''');
+      changed |= _db.updatedRows > 0;
+    });
+    for (final history in [
+      ...cachedHistories.values,
+      ..._pendingReadingProgress.values,
+      ..._queuedHistories.values,
+    ]) {
+      history.readDurationMs = 0;
+    }
+    if (!changed) return;
+    _historyCacheEpoch++;
+    notifyListeners();
+    notifyHistoryDataChanged();
+  });
 
   void close() {
     _readingProgressTimer?.cancel();
@@ -1477,6 +1749,7 @@ class HistoryManager with ChangeNotifier {
       _writeHistory(_db, item);
     }
     if (pending.isNotEmpty) notifyHistoryDataChanged();
+    _closed = true;
     isInitialized = false;
     _metadataStore?.removeListener(_onMetadataChanged);
     _metadataStore = null;

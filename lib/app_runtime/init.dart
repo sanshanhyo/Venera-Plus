@@ -20,6 +20,7 @@ import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/features/sync/sync.dart';
@@ -27,6 +28,7 @@ import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/startup_timing.dart';
 import 'package:venera_plus/network/cookie_jar.dart';
 import 'package:venera_plus/network/proxy.dart';
@@ -251,7 +253,7 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
   remoteStorage.configureOpenList(
     EmbeddedOpenListRpc(),
     dataDir: '${App.dataPath}/openlist',
-    proxy: await getProxy(),
+    proxyResolver: getProxy,
   );
   await StartupTiming.measure('Storage migrations', () async {
     await RemoteComicLibraryRegistry.migrateLegacyRemoteLibrary();
@@ -396,6 +398,18 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
     Log.error("init", "$e\n$s");
     rethrow;
   }
+  final local = LocalManager();
+  configureLocalLibrarySearch(
+    SearchPageData(
+      null,
+      (keyword, page, tags) =>
+          local.searchPage(page, keyword: keyword, tags: tags),
+      null,
+      loadTags: () async =>
+          Res(local.availableTags(LocalManager.allCategories)),
+      changeListenable: local,
+    ),
+  );
   configureAppExitPreparation(prepareReadingDataForExit);
   await _checkOldConfigs();
   CacheManager().setLimitSize(appdata.settings['cacheSize']);
@@ -415,17 +429,6 @@ void startBackgroundTasks() {
   _backgroundTasksStarted = true;
   final remoteStorage = RemoteStorageAccounts.instance;
   _watchRemoteLibraryConfiguration(remoteStorage);
-  var proxySetting = appdata.settings['proxy'];
-  appdata.settings.addListener(() {
-    final current = appdata.settings['proxy'];
-    if (current == proxySetting) return;
-    proxySetting = current;
-    unawaited(
-      () async {
-        await remoteStorage.updateProxy(await getProxy());
-      }().wait(),
-    );
-  });
   if (remoteStorage.accounts.any(
     (account) => account.backend == StorageBackend.openlist,
   )) {
@@ -535,6 +538,11 @@ Future<Uint8List?> _loadLocalCoverFallback(String sourceKey, String id) async {
 }
 
 Future<void> _checkOldConfigs() async {
+  if (appdata.settings['appUpdateChannel'] == null) {
+    appdata.settings['appUpdateChannel'] =
+        allowsPrereleaseAppUpdates(App.version) ? 'beta' : 'stable';
+    await appdata.saveData(false);
+  }
   final implicit = appdata.implicitData;
   final timing = implicit['webdavSyncTiming'];
   final config = appdata.settings['webdav'];
@@ -585,22 +593,22 @@ Future<void> _checkOldConfigs() async {
 @visibleForTesting
 Future<void> checkOldConfigsForTesting() => _checkOldConfigs();
 
-Future<void> _checkAppUpdates() async {
-  var lastCheck = appdata.implicitData['lastCheckUpdate'] ?? 0;
-  var now = DateTime.now().millisecondsSinceEpoch;
+Future<void> _checkComicSourceUpdates() async {
+  final lastCheck = appdata.implicitData['lastCheckUpdate'] ?? 0;
+  final now = DateTime.now().millisecondsSinceEpoch;
   if (now - lastCheck < 24 * 60 * 60 * 1000) {
     return;
   }
   appdata.implicitData['lastCheckUpdate'] = now;
-  appdata.writeImplicitData();
-  ComicSourcePage.checkComicSourceUpdate();
-  if (appdata.settings['checkUpdateOnStart']) {
-    await appUpdatePrompt.check(manual: false, delay: true);
-  }
+  unawaited(appdata.writeImplicitData());
+  await ComicSourcePage.checkComicSourceUpdate();
 }
 
 void checkUpdates() {
-  _checkAppUpdates();
+  unawaited(_checkComicSourceUpdates());
+  if (appdata.settings['checkUpdateOnStart']) {
+    unawaited(appUpdatePrompt.check(manual: false, delay: true));
+  }
   unawaited(
     () async {
       await DataSync().waitForDownload();

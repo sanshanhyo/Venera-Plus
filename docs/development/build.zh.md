@@ -57,15 +57,21 @@ Venera-OpenList-Core 发布新版本，确认全部资产与许可证存在后�
 
 Git fork 的来源、固定 commit 和升级要求见[依赖治理](dependencies.zh.md)。
 
+## QuickJS 独立仓库
+
+`flutter_qjs` 在 [Venera-Works/Venera-flutter_qjs](https://github.com/Venera-Works/Venera-flutter_qjs) 独立维护。
+
 ## rhttp 原生库预编译
 
-`rhttp` 原生库由 `Venera-Works/Venera-Native-Prebuilts` 独立编译和签名发布，本地资源仓库位于 `cache/Venera-Native-Prebuilts`。应用的 `native/prebuilts/rhttp/lock.json` 固定包归档摘要、桥接库与工具链版本，`cargokit.yaml` 固定下载地址、公钥和编译参数；`Cargo.toml` 与 `Cargo.lock` 固定原生依赖。这四份文件必须与资源仓库的 `rhttp/` 保持一致。
+仓库已更名为 `Venera-Works/Venera-rhttp`。当前已发布的 `precompiled_a75ea2c9d25abac35a14b40d2261964a` 在 `cargokit.yaml` 中仍使用原仓库下载前缀，GitHub 会将 Release 和资产请求重定向到新仓库。该前缀参与 Cargokit 源码标识计算，因此本次保留它及配套锁文件、下载补丁的原值，避免仅改名就让构建查找尚未发布的新标识。后续迁移此前缀时，须先完成对应新标识的预编译发布，再同步应用配置。
+
+`rhttp` 原生库由 `Venera-Works/Venera-rhttp` 独立编译和签名发布，本地资源仓库位于 `cache/Venera-rhttp`。应用的 `native/prebuilts/rhttp/lock.json` 固定包归档摘要、桥接库与工具链版本，`cargokit.yaml` 固定下载地址、公钥和编译参数；`Cargo.toml` 与 `Cargo.lock` 固定原生依赖。这四份文件必须与资源仓库的 `rhttp/` 保持一致。
 
 各平台 CI 在获取 Flutter 依赖后执行 `dart tool/prepare_rhttp_prebuilt.dart`，核对 `pubspec.lock`，配置已解析的 `rhttp` 包，并将该包的 Cargokit 改为只接受预编译产物。后续构建通过 Cargokit 按源码 hash 下载并验证 Ed25519 签名。缺少任一目标文件或签名无效时明确失败，不回退到 Cargo 编译。配置脚本重复执行不会改变结果；依赖源码与预期不符时拒绝修改。
 
 两仓库的准备脚本在计算源码 hash 前应用 Cargo 清单和锁文件，将 Rust 桥接运行库及宏固定到上游提交 [`d59f05b6b0da3606933385f80cbd9e21cc35b59c`](https://github.com/fzyzcjy/flutter_rust_bridge/commit/d59f05b6b0da3606933385f80cbd9e21cc35b59c)，保留 `2.11.1` 版本与现有 Dart 绑定，修复请求取消后迟到回调触发 `unwrap()` 崩溃的问题。新 hash 对应的完整预编译发布就绪后才能构建应用，旧产物不会被复用。
 
-当前原生配置使用 Rust `1.88.0` 和安全依赖版本，对应资源版本 [`precompiled_3aea817bfb329ec326ef4561451cab83`](https://github.com/Venera-Works/Venera-Native-Prebuilts/releases/tag/precompiled_3aea817bfb329ec326ef4561451cab83)。`time 0.3.47` 要求 Rust 至少为 `1.88.0`，应用工具链、CI 准备脚本和原生配置保持一致，FRB 绑定保持 `2.11.1`。预编译资源验签、应用构建和各平台设备运行分别验收；修补范围见[依赖治理](dependencies.zh.md#关键原生与平台依赖边界)。
+当前原生配置使用 Rust `1.88.0` 和安全依赖版本，对应资源版本 [`precompiled_a75ea2c9d25abac35a14b40d2261964a`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_a75ea2c9d25abac35a14b40d2261964a)。`time 0.3.47` 要求 Rust 至少为 `1.88.0`，应用工具链、CI 准备脚本和原生配置保持一致，FRB 绑定保持 `2.11.1`。预编译资源验签、应用构建和各平台设备运行分别验收；修补范围见[依赖治理](dependencies.zh.md#关键原生与平台依赖边界)。
 
 配置脚本按目录解析 Pub 返回的包 URI，支持绝对或相对 URI、末尾省略 `/` 以及带空格的路径。Apple CI 在安装 Rustup 包装器前创建 `~/.cargo/bin`，并将该目录加入后续步骤的 `PATH`，使并行插件构建中的 Rustup 安装操作串行执行。
 
@@ -140,7 +146,7 @@ WebDAV 测试夹具的目录和文件键统一使用解码后的逻辑路径；�
 
 | 模块 | 需保持的行为 | 测试入口 |
 |---|---|---|
-| 应用数据同步 | 唯一快照文件名、按数值版本排序、同版本快照识别、上传失败还原版本 | [data_sync_transfer_test.dart](../../test/features/sync/data_sync_transfer_test.dart)、[app_data_transfer_test.dart](../../test/features/sync/app_data_transfer_test.dart)、[comic_update_sync_test.dart](../../test/features/sync/comic_update_sync_test.dart) |
+| 应用数据同步 | 唯一快照文件名、按数值版本排序、同版本快照识别、上传失败还原版本、实时修改合并及旧快照清理间隔 | [data_sync_transfer_test.dart](../../test/features/sync/data_sync_transfer_test.dart)、[app_data_transfer_test.dart](../../test/features/sync/app_data_transfer_test.dart)、[data_sync_schedule_test.dart](../../test/features/sync/data_sync_schedule_test.dart) |
 | 历史与图片收藏 | 数据持久化后通知同步，导入快照不触发重复上传 | [history_sync_notifications_test.dart](../../test/features/history/history_sync_notifications_test.dart)、[data_sync_transfer_test.dart](../../test/features/sync/data_sync_transfer_test.dart) |
 | 阅读器 | 连续／反向输入累计目标，跨页与评论边界正确，瀑布流减少刷新并在退出时取消延迟回调 | [gallery_coordinator_test.dart](../../test/features/reader/gallery_coordinator_test.dart)、[gallery_lifecycle_widget_test.dart](../../test/features/reader/gallery_lifecycle_widget_test.dart) |
 | 本地收藏筛选 | 全部列表跳过历史查询并复用结果，筛选条件变化后维护可见选择 | [local_favorites_filter_test.dart](../../test/features/favorites/local_favorites_filter_test.dart) |
@@ -321,11 +327,11 @@ python .github/scripts/release_version.py --check --tag v1.2.3
 
 `代码分析` 工作流会运行版本与结构检查、Python 脚本测试、Dart 格式检查（`lib`、`test` 与 `tool`，覆盖子目录）、`flutter analyze`、完整 Dart 测试及覆盖率汇总。`依赖安全审查` 会检查 PR 新增或升级的依赖，`PR 平台冒烟构建` 会按改动范围验证 Android 和 Windows 的编译与原生数据库集成测试场景，也可通过手动触发验证已发布的内核。
 
-`构建`（`.github/workflows/build.yml`）同时提供手动平台选择和可复用构建入口，统一维护 Android、Windows、macOS、iOS、Linux x64/ARM64 的构建、产物校验与 Actions 产物上传。普通手动构建将 Android 四种 APK、Windows 安装版 EXE 和完整便携版 ZIP 分别原样上传，使用完整文件名作为产物名，不再额外套一层 ZIP；产物保留 7 天。缺少 Android 正式签名时生成临时签名。
+`构建`（`.github/workflows/build.yml`）同时提供手动平台选择和可复用构建入口，统一维护 Android、Windows、macOS、iOS、Linux x64/ARM64 的构建、产物校验与 Actions 产物上传。手动运行时默认选择 Android 和 Windows。普通手动构建将 Android 四种 APK、Windows 安装版 EXE 和完整便携版 ZIP 分别原样上传，使用完整文件名作为产物名，不再额外套一层 ZIP；产物保留 7 天。缺少 Android 正式签名时生成临时签名。
 
-`完整构建`（`.github/workflows/main.yml`）负责发布元数据校验、Release 准备与收尾，通过内部参数 `release_mode: true` 调用共享构建。发布模式继续将 Android 汇总为 `apks`、Windows 汇总为 `windows_build`，供对应的 Release 附件上传任务下载。发布构建必须提供 Android 正式签名，缺少时失败；产物沿用仓库默认保留期。发布平台保持 Android、Windows、iOS、Linux x64/ARM64，macOS 继续通过手动构建生成。
+`完整构建`（`.github/workflows/main.yml`）负责发布元数据校验、Release 准备与收尾，通过内部参数 `release_mode: true` 调用共享构建。默认构建 Android、Windows、macOS、iOS、Linux x64/ARM64。发布模式将 Android 汇总为 `apks`、Windows 汇总为 `windows_build`，供对应的 Release 附件上传任务下载。macOS 上传任务从 `macos_build` 下载 DMG，并将其添加到对应的 Release。发布构建必须提供 Android 正式签名，缺少时失败。用于上传 Release 附件的 Actions 产物采用仓库默认保留期。
 
-只有推送 `v*` tag 时才创建或恢复 prerelease 并上传 Release 附件。共享工作流中的每个平台上传任务仅依赖对应构建任务，完成后即可追加附件；全部所需构建与上传成功后，`完整构建` 才完成 Release，否则标记为构建未完成。手动运行 `完整构建` 仍要求合法发布 tag，且仅生成 Actions 产物。发布模式不会自动取消进行中的构建；普通手动构建继续允许新运行取消旧运行。
+只有推送 `v*` tag 时才创建或恢复 prerelease 并上传 Release 附件。共享工作流中的 Release 附件上传任务仅依赖对应构建任务，完成后即可追加附件；全部所需构建与上传成功后，`完整构建` 才完成 Release，否则标记为构建未完成。手动运行 `完整构建` 仍要求合法发布 tag，且仅生成 Actions 产物。发布模式不会自动取消进行中的构建；普通手动构建继续允许新运行取消旧运行。
 
 当前 `main.yml` 的任务依赖为发布元数据校验 → Release 准备 → 共享构建 → Release 收尾，未显式依赖 `analyze.yml` 的质量检查结果。质量检查工作流与 tag 发布的构建成功是两项独立结果。
 
@@ -343,6 +349,12 @@ AI Issue 检查默认关闭。仅在确认 `API_URL`、`API_KEY` 可用后，将
 不要把 Secrets、签名文件或实际密码写入代码、日志和文档示例。
 
 ## 构建问题排查
+
+### 启动提示应用配置及备份均无法加载
+
+启动依次尝试应用数据目录中的 `appdata.json`、`appdata.json.bak` 和 `syncdata.json`。存在有效副本时仍会恢复；已有文件全部读取或校验失败时，应用停留在启动失败页并保留原文件，不再以默认设置继续启动和写回。首次安装且这些文件都不存在时，正常初始化。
+
+保留现有文件并查看日志中具体的失败字段，从已确认有效的备份恢复后再重试。旧版本误标记的 `appdata.json.corrupt-*` 也可保留供核对；修复程序不会自动用历史文件覆盖当前配置。亮度配置兼容旧整数和当前小数值。
 
 ### 构建成功但应用无法联网
 

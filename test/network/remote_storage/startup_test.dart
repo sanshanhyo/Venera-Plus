@@ -27,6 +27,92 @@ void main() {
     await dataDir.delete(recursive: true);
   });
 
+  test('内核初始化前重新解析代理，不沿用应用启动时的地址', () async {
+    String? proxy = '127.0.0.1:7890';
+    storage.configureOpenList(
+      rpc,
+      dataDir: dataDir.path,
+      proxy: proxy,
+      proxyResolver: () async => proxy,
+    );
+    proxy = null;
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await storage.ensureInitialized();
+    expect(rpc.configurations.single.containsKey('proxy'), isFalse);
+  });
+
+  test('系统代理变化后网盘操作等待更新，并发操作共享代理更新', () async {
+    String? proxy = '127.0.0.1:7890';
+    storage.configureOpenList(
+      rpc,
+      dataDir: dataDir.path,
+      proxyResolver: () async => proxy,
+    );
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await storage.ensureInitialized();
+    expect(rpc.configurations.single['proxy'], 'http://127.0.0.1:7890');
+    final store = storage.storeFor(_account.id);
+
+    proxy = null;
+    rpc.ready = Completer<Map<String, dynamic>>();
+    final ready = storage.ensureInitialized();
+    final listing = store.list('/');
+    await pumpEventQueue();
+    expect(rpc.configurations, hasLength(2));
+    expect(rpc.configurations.last.containsKey('proxy'), isFalse);
+    expect(rpc.calls, isNot(contains('list')));
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await ready;
+    expect(await listing, isEmpty);
+    expect(rpc.configurations, hasLength(2));
+    expect(
+      rpc.calls.lastIndexOf('initialize'),
+      lessThan(rpc.calls.indexOf('list')),
+    );
+
+    proxy = '127.0.0.1:7891';
+    expect(await store.list('/other/'), isEmpty);
+    expect(rpc.configurations, hasLength(3));
+    expect(rpc.configurations.last['proxy'], 'http://127.0.0.1:7891');
+    expect(rpc.calls.where((method) => method == 'accounts'), hasLength(1));
+  });
+
+  test('代理更新失败后保留账号并允许下次操作重试', () async {
+    String? proxy = '127.0.0.1:7890';
+    storage.configureOpenList(
+      rpc,
+      dataDir: dataDir.path,
+      proxyResolver: () async => proxy,
+    );
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await storage.ensureInitialized();
+    proxy = null;
+    rpc.ready = Completer<Map<String, dynamic>>()
+      ..complete(const {
+        'error': {'code': 'unavailable', 'message': 'Offline'},
+      });
+    final store = storage.storeFor(_account.id);
+    await expectLater(store.list('/'), throwsA(isA<RemoteStorageException>()));
+    expect(rpc.calls, isNot(contains('list')));
+    expect(storage.accounts.single.authorization['refresh_token'], 'rotated');
+
+    rpc.ready = Completer<Map<String, dynamic>>()
+      ..complete(const {
+        'data': {'ready': true},
+      });
+    expect(await store.list('/'), isEmpty);
+    expect(rpc.configurations, hasLength(3));
+    expect(rpc.configurations.last.containsKey('proxy'), isFalse);
+  });
+
   test(
     'concurrent operations share initialization and keep rotated tokens',
     () async {
@@ -49,8 +135,61 @@ void main() {
     },
   );
 
-  test('export and account removal wait for native initialization', () async {
-    final export = storage.beforeExportSettings();
+  test('快照授权读取和合并在内核初始化期间完成', () async {
+    final previous = _account.copyWith(
+      status: StorageAuthorizationStatus.invalid,
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [previous.toJson()];
+    final imported = _account.copyWith(
+      authorization: {'refresh_token': 'imported'},
+    );
+    final ready = storage.ensureInitialized();
+    await rpc.started.future;
+    try {
+      final exported = await storage.beforeExportSettings().timeout(
+        const Duration(seconds: 3),
+      );
+      expect(exported, [previous.toJson()]);
+      await storage
+          .mergeImportedSettings([imported.toJson()])
+          .timeout(const Duration(seconds: 3));
+      expect(storage.accounts.single.authorization, imported.authorization);
+      expect(rpc.calls, ['initialize']);
+    } finally {
+      rpc.ready.complete(const {
+        'data': {'ready': true},
+      });
+      await ready;
+    }
+    expect(await storage.beforeExportSettings(), [imported.toJson()]);
+    expect(rpc.saved, isEmpty);
+  });
+
+  test('快照读取就绪内核已轮换的令牌', () async {
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await storage.ensureInitialized();
+    rpc.nativeRefreshToken = 'rotated-again';
+    final unregistered = _account.copyWith(id: 'unregistered');
+    appdata.settings[remoteStorageAccountsSetting] = [
+      storage.accounts.single.toJson(),
+      unregistered.toJson(),
+    ];
+    rpc.calls.clear();
+    await storage.beforeExportSettings();
+    expect(
+      storage.account(_account.id)!.authorization['refresh_token'],
+      'rotated-again',
+    );
+    expect(
+      storage.account(unregistered.id)!.authorization,
+      unregistered.authorization,
+    );
+    expect(rpc.calls, ['accounts']);
+  });
+
+  test('删除账号会等待内核初始化', () async {
     final removal = storage.remove(_account.id);
     await rpc.started.future;
     expect(rpc.calls, ['initialize']);
@@ -58,7 +197,6 @@ void main() {
     rpc.ready.complete(const {
       'data': {'ready': true},
     });
-    await export;
     await removal;
     expect(storage.accounts, isEmpty);
     expect(rpc.calls, contains('deleteAccount'));
@@ -154,6 +292,7 @@ void main() {
         'data': {'ready': true},
       });
       await cancelled;
+      await storage.ensureInitialized();
       expect(rpc.calls, isNot(contains('list')));
       expect(rpc.calls, isNot(contains('cancel')));
       expect(rpc.calls, isNot(contains('releaseTask')));
@@ -221,6 +360,8 @@ class _StartupRpc implements OpenListRpcClient {
   var ready = Completer<Map<String, dynamic>>();
   final calls = <String>[];
   final saved = <Map<String, dynamic>>[];
+  final configurations = <Map<String, dynamic>>[];
+  var nativeRefreshToken = 'rotated';
 
   @override
   Future<Map<String, dynamic>> invoke(
@@ -229,6 +370,7 @@ class _StartupRpc implements OpenListRpcClient {
   ) async {
     calls.add(method);
     if (method == 'initialize') {
+      configurations.add(Map.of(request));
       if (!started.isCompleted) started.complete();
       return ready.future;
     }
@@ -238,7 +380,7 @@ class _StartupRpc implements OpenListRpcClient {
           'accounts': [
             {
               'id': _account.id,
-              'addition': {'refresh_token': 'rotated'},
+              'addition': {'refresh_token': nativeRefreshToken},
             },
           ],
         },

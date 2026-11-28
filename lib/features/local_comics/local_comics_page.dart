@@ -21,11 +21,14 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
+import 'package:venera_plus/features/search/library_tag_picker.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:zip_flutter/zip_flutter.dart';
 import 'package:url_launcher/url_launcher_string.dart';
+
+import 'local_bangumi_tags.dart';
+import 'local_category_picker.dart';
 
 class LocalComicsPage extends StatefulWidget {
   const LocalComicsPage({super.key, this.isRoot = false, this.isActive = true});
@@ -38,10 +41,13 @@ class LocalComicsPage extends StatefulWidget {
 
 class _LocalComicsPageState extends State<LocalComicsPage> {
   late List<LocalComic> comics;
+  late List<LocalComicCategory> _categories;
 
   late LocalSortType sortType;
 
-  String keyword = "";
+  final _searchController = TextEditingController();
+  var _categoryId = LocalManager.allCategories;
+  Set<String> _selectedTags = {};
 
   bool searchMode = false;
 
@@ -75,9 +81,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   void update() {
     if (!mounted) return;
     setState(() {
-      comics = keyword.isEmpty
-          ? LocalManager().getComics(sortType)
-          : LocalManager().search(keyword);
+      _loadComics();
       reconcileSelection();
     });
   }
@@ -92,11 +96,122 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     if (changed && mounted) update();
   }
 
+  void _loadComics() {
+    final manager = LocalManager();
+    _categories = manager.comicCategories;
+    if (_categoryId > LocalManager.uncategorized &&
+        !_categories.any((category) => category.id == _categoryId)) {
+      _categoryId = LocalManager.uncategorized;
+    }
+    comics = manager.search(
+      _searchController.text,
+      sortType: sortType,
+      categoryId: _categoryId,
+      tags: _selectedTags,
+    );
+  }
+
+  void _closeSearch() {
+    searchMode = false;
+    _searchController.clear();
+    update();
+  }
+
+  Future<void> _pickCategory() async {
+    final id = await showLocalCategoryPicker(
+      context,
+      selectedCategory: _categoryId,
+    );
+    if (!mounted || id == null || id == _categoryId) return;
+    _categoryId = id;
+    update();
+  }
+
+  Future<void> _pickTags() async {
+    final tags = await showLibraryTagPicker(
+      context,
+      availableTags: LocalManager().availableTags(_categoryId),
+      selectedTags: _selectedTags,
+    );
+    if (!mounted || tags == null) return;
+    _selectedTags = tags;
+    update();
+  }
+
+  Future<void> _moveComicsToCategory(
+    List<LocalComic> comics, {
+    bool fromSelection = false,
+  }) async {
+    final id = await showLocalCategoryPicker(
+      context,
+      selectedCategory: _categoryId,
+      moving: true,
+    );
+    if (!mounted || id == null) return;
+    final candidates = {
+      for (final comic in fromSelection ? selectedComics.keys : visibleComics)
+        (comic.id, comic.comicType): comic,
+    };
+    for (final comic in comics) {
+      final current = candidates[(comic.id, comic.comicType)];
+      if (current == null ||
+          (comic.comicType == ComicType.local &&
+              (current.directory != comic.directory ||
+                  current.createdAt != comic.createdAt))) {
+        return;
+      }
+    }
+    LocalManager().moveComicsToCategory(comics, id);
+    setState(() {
+      multiSelectMode = false;
+      selectedComics.clear();
+    });
+  }
+
+  Widget _buildFilters() {
+    final categoryName = switch (_categoryId) {
+      LocalManager.allCategories => 'All Comics'.tl,
+      LocalManager.uncategorized => 'Uncategorized'.tl,
+      _ =>
+        _categories.firstWhere((category) => category.id == _categoryId).name,
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: _pickCategory,
+                icon: const Icon(Icons.folder_outlined),
+                label: Text(
+                  categoryName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _pickTags,
+            icon: Badge.count(
+              count: _selectedTags.length,
+              isLabelVisible: _selectedTags.isNotEmpty,
+              child: const Icon(Icons.sell_outlined),
+            ),
+            label: Text('Tags'.tl),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void initState() {
     var sort = appdata.implicitData["local_sort"] ?? "name";
     sortType = LocalSortType.fromString(sort);
-    comics = LocalManager().getComics(sortType);
+    _loadComics();
     LocalManager().addListener(update);
     appdata.settings.addListener(onSettingsChanged);
     super.initState();
@@ -106,6 +221,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   void dispose() {
     LocalManager().removeListener(update);
     appdata.settings.removeListener(onSettingsChanged);
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -189,6 +305,27 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             if (isCurrent()) addFavorite(selection);
           },
         ),
+        if (selection.isNotEmpty)
+          MenuEntry(
+            icon: Icons.drive_file_move_outlined,
+            text: 'Move to category'.tl,
+            onClick: () {
+              if (isCurrent()) {
+                _moveComicsToCategory(selection, fromSelection: true);
+              }
+            },
+          ),
+        if (selection.length == 1 &&
+            selection.single.comicType == ComicType.local)
+          MenuEntry(
+            icon: Icons.sell_outlined,
+            text: 'Match Bangumi tags'.tl,
+            onClick: () {
+              if (isCurrent()) {
+                showLocalBangumiTagMatch(context, selection.single);
+              }
+            },
+          ),
         if (selectedComics.length == 1)
           MenuEntry(
             icon: Icons.folder_open,
@@ -263,6 +400,8 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final hasSearch =
+        _searchController.text.trim().isNotEmpty || _selectedTags.isNotEmpty;
     List<Widget> selectActions = [
       IconButton(
         icon: const Icon(Icons.select_all),
@@ -424,14 +563,12 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                     : Text("Local Comics".tl),
                 actions: multiSelectMode ? selectActions : normalActions,
               )
-            else if (searchMode)
+            else
               SliverAppbar(
                 leading: Tooltip(
-                  message: multiSelectMode ? "Cancel".tl : "Cancel".tl,
+                  message: "Cancel".tl,
                   child: IconButton(
-                    icon: multiSelectMode
-                        ? const Icon(Icons.close)
-                        : const Icon(Icons.close),
+                    icon: const Icon(Icons.close),
                     onPressed: () {
                       if (multiSelectMode) {
                         setState(() {
@@ -439,11 +576,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                           selectedComics.clear();
                         });
                       } else {
-                        setState(() {
-                          searchMode = false;
-                          keyword = "";
-                          update();
-                        });
+                        _closeSearch();
                       }
                     },
                   ),
@@ -451,18 +584,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                 title: multiSelectMode
                     ? Text(selectedComics.length.toString())
                     : TextField(
+                        controller: _searchController,
                         autofocus: true,
                         decoration: InputDecoration(
                           hintText: "Search".tl,
                           border: InputBorder.none,
                         ),
-                        onChanged: (v) {
-                          keyword = v;
-                          update();
-                        },
+                        onChanged: (_) => update(),
                       ),
                 actions: multiSelectMode ? selectActions : null,
               ),
+            if (!multiSelectMode) SliverToBoxAdapter(child: _buildFilters()),
             if (comics.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -477,12 +609,10 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        keyword.isNotEmpty
-                            ? "No Comics Found".tl
-                            : "No Comics".tl,
+                        hasSearch ? "No Comics Found".tl : "No Comics".tl,
                         style: const TextStyle(fontSize: 16),
                       ),
-                      if (keyword.isEmpty) ...[
+                      if (!hasSearch) ...[
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           icon: const Icon(Icons.add),
@@ -527,7 +657,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                     // prevent dirty data
                     var comic = LocalManager().find(
                       c.id,
-                      ComicType.fromKey(c.sourceKey),
+                      (c as LocalComic).comicType,
                     )!;
                     comic.read();
                   }
@@ -571,7 +701,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       onClick: () {
                         var localComic = LocalManager().find(
                           c.id,
-                          ComicType.fromKey(c.sourceKey),
+                          c.comicType,
                         )!;
                         localComic.read();
                       },
@@ -597,6 +727,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                         openComicFolder(c);
                       },
                     ),
+                    MenuEntry(
+                      icon: Icons.drive_file_move_outlined,
+                      text: 'Move to category'.tl,
+                      onClick: () => _moveComicsToCategory([c]),
+                    ),
+                    if (c.comicType == ComicType.local)
+                      MenuEntry(
+                        icon: Icons.sell_outlined,
+                        text: 'Match Bangumi tags'.tl,
+                        onClick: () => showLocalBangumiTagMatch(context, c),
+                      ),
                     MenuEntry(
                       icon: Icons.delete,
                       text: "Delete".tl,
@@ -640,11 +781,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             selectedComics.clear();
           });
         } else if (searchMode) {
-          setState(() {
-            searchMode = false;
-            keyword = "";
-            update();
-          });
+          _closeSearch();
         }
       },
       child: body,
@@ -745,25 +882,25 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         text: "Export as cbz".tl,
         onClick: () {
           if (isCurrent?.call() != false) {
-            exportComics(comics, CBZ.export, ".cbz");
+            unawaited(exportComics(comics, CBZ.export, ".cbz"));
           }
         },
       ),
       MenuEntry(
         icon: Icons.picture_as_pdf_outlined,
         text: "Export as pdf".tl,
-        onClick: () async {
+        onClick: () {
           if (isCurrent?.call() != false) {
-            exportComics(comics, createPdfFromComicIsolate, ".pdf");
+            unawaited(exportComics(comics, createPdfFromComicIsolate, ".pdf"));
           }
         },
       ),
       MenuEntry(
         icon: Icons.import_contacts_outlined,
         text: "Export as epub".tl,
-        onClick: () async {
+        onClick: () {
           if (isCurrent?.call() != false) {
-            exportComics(comics, createEpubWithLocalComic, ".epub");
+            unawaited(exportComics(comics, createEpubWithLocalComic, ".epub"));
           }
         },
       ),
@@ -771,74 +908,75 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   }
 
   /// Export given comics to a file
-  void exportComics(
+  Future<void> exportComics(
     List<LocalComic> comics,
     ExportComicFunc export,
     String ext,
   ) async {
-    var current = 0;
-    var cacheDir = FilePath.join(App.cachePath, 'comics_export');
-    var outFile = FilePath.join(App.cachePath, 'comics_export.zip');
-    bool canceled = false;
-    if (Directory(cacheDir).existsSync()) {
-      Directory(cacheDir).deleteSync(recursive: true);
-    }
-    Directory(cacheDir).createSync();
-    var loadingController = showLoadingDialog(
+    if (comics.isEmpty) return;
+    final isBatch = comics.length > 1;
+    var canceled = false;
+    final loadingController = showLoadingDialog(
       context,
       allowCancel: true,
-      message: "${"Exporting".tl} $current/${comics.length}",
-      withProgress: comics.length > 1,
+      message: "${"Exporting".tl} 0/${comics.length}",
+      withProgress: isBatch,
       onCancel: () {
         canceled = true;
       },
     );
+    Directory? workspace;
     try {
-      var fileName = "";
-      // For each comic, export it to a file
-      for (var comic in comics) {
-        fileName = FilePath.join(
-          cacheDir,
-          sanitizeFileName(comic.title, maxLength: 100) + ext,
+      final exportDirectory = await Directory(
+        App.cachePath,
+      ).createTemp('comics-export-');
+      workspace = exportDirectory;
+      final outputDirectory = isBatch
+          ? await Directory(
+              FilePath.join(exportDirectory.path, 'comics'),
+            ).create()
+          : exportDirectory;
+      if (canceled || !mounted) return;
+
+      final usedFileNames = <String>{};
+      for (final (index, comic) in comics.indexed) {
+        final filename = CBZ.allocateExportFileName(
+          comic.title,
+          ext,
+          usedFileNames,
         );
-        await export(comic, fileName);
-        current++;
-        if (comics.length > 1) {
-          loadingController.setMessage(
-            "${"Exporting".tl} $current/${comics.length}",
-          );
-          loadingController.setProgress(current / comics.length);
-        }
-        if (canceled) {
+        final file = await export(
+          comic,
+          FilePath.join(outputDirectory.path, filename),
+        );
+        if (canceled || !mounted) return;
+        if (!isBatch) {
+          await saveFile(file: file, filename: filename);
           return;
         }
+        final current = index + 1;
+        loadingController.setMessage(
+          "${"Exporting".tl} $current/${comics.length}",
+        );
+        loadingController.setProgress(current / comics.length);
       }
-      // For single comic, just save the file
-      if (comics.length == 1) {
-        await saveFile(file: File(fileName), filename: File(fileName).name);
-        Directory(cacheDir).deleteSync(recursive: true);
-        loadingController.close();
-        return;
-      }
-      // For multiple comics, compress the folder
+
       loadingController.setProgress(null);
       loadingController.setMessage("Compressing".tl);
-      await ZipFile.compressFolderAsync(cacheDir, outFile);
-      if (canceled) {
-        File(outFile).deleteIgnoreError();
-        return;
+      const filename = 'comics_export.zip';
+      final archive = File(FilePath.join(exportDirectory.path, filename));
+      await CBZ.compressDirectory(outputDirectory.path, archive.path);
+      if (canceled || !mounted) return;
+      await saveFile(file: archive, filename: filename);
+    } catch (error, stack) {
+      Log.error("Export Comics", error, stack);
+      if (mounted && !canceled) {
+        context.showMessage(message: error.toString());
       }
-    } catch (e, s) {
-      Log.error("Export Comics", e, s);
-      context.showMessage(message: e.toString());
-      loadingController.close();
-      return;
     } finally {
-      Directory(cacheDir).deleteIgnoreError(recursive: true);
+      loadingController.close();
+      await workspace?.deleteIgnoreError(recursive: true);
     }
-    await saveFile(file: File(outFile), filename: "comics_export.zip");
-    loadingController.close();
-    File(outFile).deleteIgnoreError();
   }
 }
 

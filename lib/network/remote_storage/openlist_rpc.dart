@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'models.dart';
 import 'remote_file_store.dart';
 
@@ -5,6 +7,45 @@ abstract class OpenListRpcClient {
   Future<Map<String, dynamic>> invoke(
     String method,
     Map<String, dynamic> request,
+  );
+}
+
+RemoteStorageException openListRpcError(
+  Map<Object?, Object?> error, {
+  String? driver,
+}) {
+  final message = error['message'] as String? ?? 'OpenList operation failed';
+  final code = error['code']?.toString();
+  if (driver == 'GoogleDrive') {
+    final oauthCode = code == 'operation_failed'
+        ? message.split(': ').last
+        : code;
+    switch (oauthCode) {
+      case 'invalid_client':
+        return const RemoteStorageException(
+          'Google rejected the OAuth client. Check the Client ID and Client Secret.',
+          code: 'invalid_client',
+        );
+      case 'invalid_grant':
+        return const RemoteStorageException(
+          'Get a new Google Drive refresh token using the same Client ID.',
+          code: 'invalid_grant',
+        );
+    }
+    if (code == 'operation_failed' &&
+        RegExp(
+          r'\b(?:Get|Post) "https://(?:www\.googleapis\.com|oauth2\.googleapis\.com)/[^"]+": ',
+        ).hasMatch(message)) {
+      return const RemoteStorageException(
+        'Could not reach Google Drive. Check your connection and try again.',
+        code: 'operation_failed',
+      );
+    }
+  }
+  return RemoteStorageException(
+    message,
+    code: code,
+    retryAfter: error['retryAfter']?.toString(),
   );
 }
 
@@ -20,6 +61,7 @@ class OpenListFileStore implements RemoteFileStore {
   final _activeTasks = <String>{};
   final _submittedTasks = <String>{};
   final _cancelledTasks = <String>{};
+  final _initializationWaits = <String, Completer<void>>{};
 
   @override
   Future<void> test() async => _operation('test', const {});
@@ -129,7 +171,7 @@ class OpenListFileStore implements RemoteFileStore {
     final taskId = _newTaskId();
     _activeTasks.add(taskId);
     try {
-      await waitForInitialization?.call();
+      await _waitForInitialization(taskId);
       _throwIfCancelled(taskId);
       _submittedTasks.add(taskId);
       final data = await _data(method, {...request, 'taskId': taskId});
@@ -149,7 +191,7 @@ class OpenListFileStore implements RemoteFileStore {
     _activeTasks.add(taskId);
     try {
       onProgress?.call(RemoteTransferProgress(taskId: taskId, completed: 0));
-      await waitForInitialization?.call();
+      await _waitForInitialization(taskId);
       _throwIfCancelled(taskId);
       _submittedTasks.add(taskId);
       await _data(method, {...request, 'taskId': taskId});
@@ -177,8 +219,23 @@ class OpenListFileStore implements RemoteFileStore {
   String _newTaskId() =>
       '${DateTime.now().microsecondsSinceEpoch}-${_nextTransfer++}';
 
+  Future<void> _waitForInitialization(String taskId) async {
+    final initialize = waitForInitialization;
+    if (initialize == null) return;
+    _throwIfCancelled(taskId);
+    // 取消当前操作时立即结束等待，共享初始化继续由内核完成。
+    final cancelled = Completer<void>();
+    _initializationWaits[taskId] = cancelled;
+    try {
+      await Future.any([initialize(), cancelled.future]);
+    } finally {
+      _initializationWaits.remove(taskId);
+    }
+  }
+
   Future<void> _requestCancel(String taskId) async {
     _cancelledTasks.add(taskId);
+    _initializationWaits.remove(taskId)?.complete();
     if (!_submittedTasks.contains(taskId)) return;
     final response = await _rpc.invoke('cancel', {
       'accountId': account.id,
@@ -221,11 +278,7 @@ class OpenListFileStore implements RemoteFileStore {
   }
 
   RemoteStorageException _error(Map<Object?, Object?> error) =>
-      RemoteStorageException(
-        error['message'] as String? ?? 'OpenList operation failed',
-        code: error['code']?.toString(),
-        retryAfter: error['retryAfter']?.toString(),
-      );
+      openListRpcError(error, driver: account.driver);
   RemoteEntry _entry(Map<Object?, Object?> item) => RemoteEntry(
     name: item['name'] as String? ?? '',
     path: item['path'] as String? ?? '',

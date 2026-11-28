@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library_engine.dart';
@@ -47,6 +49,14 @@ void _updatePageVisibility(RemoteLibrary library, RemoteLibrary? previous) {
 }
 
 void _removePageVisibility(RemoteLibrary library) {
+  for (final setting in ['searchSources', 'disabledLibrarySearchSources']) {
+    final keys = appdata.settings[setting] as List?;
+    if (keys != null && keys.contains(library.sourceKey)) {
+      appdata.settings[setting] = keys
+          .where((key) => key != library.sourceKey)
+          .toList();
+    }
+  }
   if (_isPageTitleUsedElsewhere(library.name, library)) return;
   final pages = _explorePages()..removeWhere((item) => item == library.name);
   appdata.settings['explore_pages'] = pages;
@@ -75,11 +85,12 @@ Future<void> showRemoteLibraryEditor(
   final result = await showDialog<RemoteLibrary>(
     context: context,
     builder: (context) => StatefulBuilder(
-      builder: (context, setDialogState) => AlertDialog(
-        title: Text(
-          initial == null ? 'Add Comic Library'.tl : 'Edit Comic Library'.tl,
-        ),
-        content: SingleChildScrollView(
+      builder: (context, setDialogState) => ContentDialog(
+        title: initial == null
+            ? 'Add Comic Library'.tl
+            : 'Edit Comic Library'.tl,
+        content: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -138,10 +149,12 @@ Future<void> showRemoteLibraryEditor(
         ),
         actions: [
           TextButton(
+            style: actionButtonStyle,
             onPressed: () => Navigator.pop(context),
             child: Text('Cancel'.tl),
           ),
           FilledButton(
+            style: actionButtonStyle,
             onPressed: () {
               final trimmed = name.trim();
               if (trimmed.isEmpty || directories.isEmpty || account == null) {
@@ -193,7 +206,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
           return SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Text('No Remote Comic Libraries'.tl),
+              child: Text('No Cloud Comic Libraries'.tl),
             ),
           );
         }

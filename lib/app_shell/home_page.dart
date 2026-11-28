@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_controller.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_settings_view.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_view.dart';
@@ -98,8 +99,10 @@ class _HomePageState extends State<HomePage> {
                     offstage: cloud,
                     child: TickerMode(
                       enabled: !cloud && widget.isActive,
-                      child: ReadingFavoritesView(
-                        onOpenHistory: widget.onOpenHistory,
+                      child: MouseDragScrollRegion(
+                        child: ReadingFavoritesView(
+                          onOpenHistory: widget.onOpenHistory,
+                        ),
                       ),
                     ),
                   ),

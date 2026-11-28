@@ -18,7 +18,7 @@ import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
-import 'package:venera_plus/features/sync/comic_update_sync.dart';
+import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 
 FutureOr<void> Function()? _appDataSettingsChangedHandler;
 bool _appDataImportInProgress = false;
@@ -49,9 +49,7 @@ Future<void> notifyAppDataSettingsChanged() async {
 Future<File> exportAppData([bool sync = true]) async {
   await HistoryManager().flushReadingProgress();
   await HistoryManager().waitForAsyncWrites();
-  // Native drivers may rotate refresh tokens. Persist the latest additions
-  // before placing settings into a snapshot; core failures are isolated by the
-  // account manager so local and WebDAV export still work.
+  // 导出前读取已就绪内核保存的网盘授权。内核准备期间使用本机设置中的授权。
   await RemoteStorageAccounts.instance.beforeExportSettings();
   var time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   var cacheFilePath = FilePath.join(App.cachePath, '$time.venera');
@@ -107,7 +105,6 @@ Future<void> importAppData(
   await RemoteStorageAccounts.instance.beforeExportSettings();
   final previousAppData =
       jsonDecode(jsonEncode(appdata.toJson())) as Map<String, dynamic>;
-  final localAccounts = RemoteStorageAccounts.instance.captureLocalAccounts();
   final localSyncLocation = appdata.settings['syncRemoteLocation'];
   var rolledBack = false;
   if (cacheDir.existsSync()) {
@@ -139,13 +136,13 @@ Future<void> importAppData(
           ? importedSettings["dataVersion"]
           : null;
       if (version is int && version <= appdata.settings["dataVersion"]) {
-        if (localFavoriteFile.existsSync() && isComicUpdateSyncEnabled()) {
+        if (localFavoriteFile.existsSync() && _shouldMergeComicUpdates) {
           final db = sqlite3.open(localFavoriteFile.path);
           try {
             FavoriteSyncData.ensureComicUpdateSchema(db);
             final archiveStates = FavoriteSyncData.readComicUpdateStates(db);
             if (archiveStates.isNotEmpty) {
-              applyComicUpdateStatesLocally(archiveStates, notify: true);
+              _applyImportedComicUpdates(archiveStates);
             }
           } finally {
             db.close();
@@ -218,7 +215,7 @@ Future<void> importAppData(
         try {
           FavoriteSyncData.ensureComicUpdateSchema(db);
           db.execute('UPDATE comic_update_state SET last_check_time = NULL;');
-          if (isComicUpdateSyncEnabled() &&
+          if (_shouldMergeComicUpdates &&
               preservedUpdateStates != null &&
               preservedUpdateStates.isNotEmpty) {
             FavoriteSyncData.mergeComicUpdateStates(db, preservedUpdateStates);
@@ -280,7 +277,7 @@ Future<void> importAppData(
     if (reloadLocalFavorites) {
       await LocalFavoritesManager().init();
       if (checkVersion &&
-          isComicUpdateSyncEnabled() &&
+          _shouldMergeComicUpdates &&
           preservedUpdateStates != null &&
           preservedUpdateStates.isNotEmpty) {
         LocalFavoritesManager().mergeComicUpdateStates(
@@ -304,17 +301,19 @@ Future<void> importAppData(
           importedSettings['webdavComicLibrary'] is List) {
         appdata.settings.remove(RemoteComicLibraryRegistry.legacyMigrationKey);
       }
+      // 合并前保留当前网盘授权，避免后台初始化读取尚未合并的快照账号。
+      final importedAccounts = importedSettings is Map
+          ? importedSettings.remove(remoteStorageAccountsSetting)
+          : null;
       await appdata.syncData(importedAppdata);
       if (localSyncLocation == null) {
         appdata.settings.remove('syncRemoteLocation');
       } else {
         appdata.settings['syncRemoteLocation'] = localSyncLocation;
       }
-      final settings = importedAppdata['settings'];
-      if (settings is Map) {
+      if (importedAccounts != null) {
         await RemoteStorageAccounts.instance.mergeImportedSettings(
-          settings['remoteStorageAccounts'],
-          localBeforeImport: localAccounts,
+          importedAccounts,
         );
       }
     }
@@ -361,6 +360,26 @@ Future<void> importAppData(
   }
   if (success) {
     await notifyAppDataSettingsChanged();
+  }
+}
+
+bool get _shouldMergeComicUpdates =>
+    isAppDataSyncDomainEnabled(appdata.implicitData, 'comicUpdate');
+
+void _applyImportedComicUpdates(Map<(String, int), ComicUpdateState> states) {
+  final manager = LocalFavoritesManager.cache;
+  if (manager != null && manager.isCurrentGeneration(manager.generation)) {
+    manager.mergeComicUpdateStates(states, notify: true);
+    return;
+  }
+  final file = File(FilePath.join(App.dataPath, 'local_favorite.db'));
+  if (!file.existsSync()) return;
+  final db = sqlite3.open(file.path);
+  try {
+    FavoriteSyncData.ensureComicUpdateSchema(db);
+    FavoriteSyncData.mergeComicUpdateStates(db, states);
+  } finally {
+    db.close();
   }
 }
 
@@ -539,6 +558,8 @@ Future<void> _closeHistoryManagerForImport() async {
     manager.close();
   } catch (_) {
     // ignore partially initialized managers
+  } finally {
+    await manager.waitForPendingReads();
   }
 }
 

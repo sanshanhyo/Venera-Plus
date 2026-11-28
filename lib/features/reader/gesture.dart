@@ -1,6 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:photo_view/photo_view.dart';
+import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/clipboard_image.dart';
@@ -25,12 +28,12 @@ class ReaderGestureDetector extends StatefulWidget {
 
 class ReaderGestureDetectorState
     extends AutomaticGlobalState<ReaderGestureDetector>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin
+    implements GestureArenaMember {
   late TapGestureRecognizer _tapGestureRecognizer;
+  late LongPressGestureRecognizer _longPressGestureRecognizer;
 
   static const _kDoubleTapMaxTime = Duration(milliseconds: 200);
-
-  static const _kLongPressMinTime = Duration(milliseconds: 250);
 
   static const _kDoubleTapMaxDistanceSquared = 20.0 * 20.0;
 
@@ -39,6 +42,8 @@ class ReaderGestureDetectorState
   static const _kPullToCollectDistance = 100.0;
 
   late final AnimationController _pullReturnController;
+  int? _primaryPointer;
+  GestureArenaEntry? _pendingPullGesture;
   ReaderImageReference? _pullImage;
   Offset _pullDistance = Offset.zero;
   double _pullOffset = 0;
@@ -64,8 +69,17 @@ class ReaderGestureDetectorState
     _tapGestureRecognizer = TapGestureRecognizer()
       ..onTapUp = onTapUp
       ..onSecondaryTapUp = (details) {
-        onSecondaryTapUp(details.globalPosition);
+        _showContextMenu(details.globalPosition);
       };
+    _longPressGestureRecognizer =
+        LongPressGestureRecognizer(
+            supportedDevices: const {PointerDeviceKind.touch},
+          )
+          ..onLongPressStart = (details) {
+            if (_primaryPointer == null) return;
+            _returnPull();
+            _showContextMenu(details.globalPosition);
+          };
     super.initState();
     _pullReturnController = AnimationController(vsync: this, value: 1);
     context.readerScaffold.gestureDetectorState = this;
@@ -77,7 +91,7 @@ class ReaderGestureDetectorState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.child.key != widget.child.key ||
         (_pullImage != null && !_canPullToCollect)) {
-      _pullImage = null;
+      _releasePullGesture();
       _pullOffset = 0;
       _pullResult = null;
       _pullReturnController.value = 1;
@@ -86,8 +100,10 @@ class ReaderGestureDetectorState
 
   @override
   void dispose() {
+    _releasePullGesture();
     _pullReturnController.dispose();
     _tapGestureRecognizer.dispose();
+    _longPressGestureRecognizer.dispose();
     super.dispose();
   }
 
@@ -96,28 +112,35 @@ class ReaderGestureDetectorState
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
-        if (event.position == Offset.zero) {
-          _previousEvent = null;
-          return;
-        }
         fingers++;
         reader.autoReading.pause('pointer', true);
         if (fingers > 1) {
+          _primaryPointer = null;
           _returnPull();
+        }
+        if (event.position == Offset.zero) {
+          _previousEvent = null;
+          return;
         }
         if (ignoreNextTag) {
           ignoreNextTag = false;
           return;
         }
-        _lastTapPointer = event.pointer;
-        _lastTapMoveDistance = Offset.zero;
         _tapGestureRecognizer.addPointer(event);
-        if (fingers == 1) {
+        if (fingers == 1 && event.buttons == kPrimaryButton) {
+          _primaryPointer = event.pointer;
+          _longPressGestureRecognizer.addPointer(event);
           _pullImage = _canPullToCollect
               ? reader.imageViewController?.getImageReferenceByOffset(
                   event.position,
                 )
               : null;
+          if (_pullImage != null) {
+            _pendingPullGesture = GestureBinding.instance.gestureArena.add(
+              event.pointer,
+              this,
+            );
+          }
           _pullDistance = Offset.zero;
           _pullOffset = 0;
           _pullResult = null;
@@ -125,69 +148,27 @@ class ReaderGestureDetectorState
               _pullImage != null && context.readerScaffold.isLiked(_pullImage);
           _pullReturnController.value = 0;
         }
-        Future.delayed(_kLongPressMinTime, () {
-          if (mounted && _lastTapPointer == event.pointer && fingers == 1) {
-            if (_lastTapMoveDistance!.distanceSquared < 20.0 * 20.0) {
-              onLongPressedDown(event.position);
-              _longPressInProgress = true;
-              _returnPull();
-            }
-          }
-        });
       },
-      onPointerMove: (event) {
-        if (event.pointer == _lastTapPointer) {
-          _lastTapMoveDistance = event.delta + _lastTapMoveDistance!;
-        }
-        if (fingers == 1 &&
-            event.pointer == _lastTapPointer &&
-            _pullImage != null) {
-          _pullDistance += event.delta;
-          if (!_canPullToCollect ||
-              (_pullDistance.dx.abs() > 24 &&
-                  _pullDistance.dx.abs() > _pullDistance.dy.abs()) ||
-              (_pullOffset == 0 && _pullDistance.dy < -24)) {
-            _returnPull();
-          } else if (_pullOffset > 0 ||
-              (_pullDistance.dy > kTouchSlop &&
-                  _pullDistance.dy > _pullDistance.dx.abs() * 1.5)) {
-            final distance = _pullDistance.dy.clamp(0.0, double.infinity);
-            setState(() {
-              _pullOffset = distance <= 80
-                  ? distance
-                  : (80 + (distance - 80) * 0.35).clamp(0.0, 160.0);
-            });
-          }
-        }
-      },
+      onPointerMove: _updatePull,
       onPointerUp: (event) {
         fingers--;
         if (fingers <= 0) reader.autoReading.pause('pointer', false);
-        if (_longPressInProgress) {
-          onLongPressedUp(event.position);
-        }
         final pullImage = _pullImage;
         bool? result;
         if (pullImage != null &&
             fingers == 0 &&
-            !_longPressInProgress &&
             _canPullToCollect &&
             _isPullReady) {
           result = context.readerScaffold.toggleImageFavorite(pullImage);
         }
         _returnPull(result: result);
-        _lastTapPointer = null;
-        _lastTapMoveDistance = null;
+        _primaryPointer = null;
       },
       onPointerCancel: (event) {
         fingers--;
         if (fingers <= 0) reader.autoReading.pause('pointer', false);
-        if (_longPressInProgress) {
-          onLongPressedUp(event.position);
-        }
         _returnPull();
-        _lastTapPointer = null;
-        _lastTapMoveDistance = null;
+        _primaryPointer = null;
       },
       onPointerSignal: (event) {
         reader.autoReading.stop();
@@ -267,13 +248,65 @@ class ReaderGestureDetectorState
     );
   }
 
+  void _updatePull(PointerMoveEvent event) {
+    if (event.pointer != _primaryPointer || _pullImage == null) return;
+    if (!_canPullToCollect) {
+      _returnPull();
+      return;
+    }
+
+    _pullDistance += event.delta;
+    final pending = _pendingPullGesture;
+    if (pending != null) {
+      final horizontal = _pullDistance.dx.abs();
+      final vertical = _pullDistance.dy;
+      final slop = computeHitSlop(
+        event.kind,
+        MediaQuery.maybeGestureSettingsOf(context),
+      );
+      if (vertical <= slop || vertical <= horizontal * 1.5) {
+        if (horizontal > slop || vertical < -slop) _returnPull();
+        return;
+      }
+      // Listener 先于滚动识别器处理本次移动，可在斜下拉时直接锁定方向。
+      _pendingPullGesture = null;
+      pending.resolve(GestureDisposition.accepted);
+    }
+
+    final distance = _pullDistance.dy.clamp(0.0, double.infinity);
+    setState(() {
+      _pullOffset = distance <= 80
+          ? distance
+          : (80 + (distance - 80) * 0.35).clamp(0.0, 160.0);
+    });
+  }
+
+  @override
+  void acceptGesture(int pointer) {
+    // 即使提前赢得手势竞争，也要等到确认下拉方向后才移动页面。
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer != _primaryPointer) return;
+    _pendingPullGesture = null;
+    _pullImage = null;
+  }
+
   bool get _isPullReady =>
-      _pullDistance.dy >= _kPullToCollectDistance &&
-      _pullDistance.dy > _pullDistance.dx.abs() * 1.5;
+      _pendingPullGesture == null &&
+      _pullDistance.dy >= _kPullToCollectDistance;
+
+  void _releasePullGesture() {
+    final pending = _pendingPullGesture;
+    _pendingPullGesture = null;
+    _pullImage = null;
+    pending?.resolve(GestureDisposition.rejected);
+  }
 
   void _returnPull({bool? result}) {
     if (_pullImage == null) return;
-    _pullImage = null;
+    _releasePullGesture();
     _pullResult = result;
     if (_pullOffset == 0) return;
     _pullReturnController
@@ -314,18 +347,11 @@ class ReaderGestureDetectorState
 
   TapUpDetails? _previousEvent;
 
-  int? _lastTapPointer;
-
-  Offset? _lastTapMoveDistance;
-
-  bool _longPressInProgress = false;
-
   bool get _canPullToCollect {
     if (context.readerScaffold.isOpen ||
         reader.isLoading ||
         reader.isPageAnimating ||
-        reader.isOnChapterCommentsPage ||
-        _longPressInProgress) {
+        reader.isOnChapterCommentsPage) {
       return false;
     }
     if (reader.mode != ReaderMode.galleryLeftToRight &&
@@ -350,10 +376,6 @@ class ReaderGestureDetectorState
     if (event.globalPosition == Offset.zero &&
         event.localPosition == Offset.zero) {
       _previousEvent = null;
-      return;
-    }
-    if (_longPressInProgress) {
-      _longPressInProgress = false;
       return;
     }
     final location = event.globalPosition;
@@ -492,74 +514,121 @@ class ReaderGestureDetectorState
     context.reader.imageViewController?.handleDoubleTap(location);
   }
 
-  void onSecondaryTapUp(Offset location) {
+  ReaderImageReference? _pinImageReference(ReaderImageReference? ref) {
+    if (ref == null) return null;
+    return ReaderImageReference(
+      imageKey: ref.imageKey,
+      sourceKey: ref.sourceKey ?? reader.type.sourceKey,
+      cid: ref.cid,
+      eid: ref.eid,
+      chapter: ref.chapter ?? reader.chapter,
+      page: ref.page ?? reader.page,
+      file: ref.file,
+    );
+  }
+
+  void _showContextMenu(Offset location) {
+    final compact = App.isMobile && context.width < 600;
+    final ref = reader.isLoading || reader.isOnChapterCommentsPage
+        ? null
+        : _pinImageReference(
+            reader.imageViewController?.getImageReferenceByOffset(location),
+          );
+    if (compact && ref == null) return;
+    _previousEvent = null;
     showMenuX(context, location, [
-      MenuEntry(
-        icon: Icons.settings,
-        text: "Settings".tl,
-        onClick: () {
-          context.readerScaffold.openSetting();
-        },
-      ),
-      MenuEntry(
-        icon: Icons.menu,
-        text: "Chapters".tl,
-        onClick: () {
-          context.readerScaffold.openChapterDrawer();
-        },
-      ),
-      MenuEntry(
-        icon: Icons.fullscreen,
-        text: "Fullscreen".tl,
-        onClick: () {
-          context.reader.fullscreen();
-        },
-      ),
-      MenuEntry(
-        icon: Icons.exit_to_app,
-        text: "Exit".tl,
-        onClick: () {
-          context.pop();
-        },
-      ),
-      if (App.isDesktop && !reader.isLoading)
+      if (!compact) ...[
         MenuEntry(
-          icon: Icons.copy,
-          text: "Copy Image".tl,
-          onClick: () => copyImage(location),
+          icon: Icons.settings,
+          text: "Settings".tl,
+          onClick: () => context.readerScaffold.openSetting(),
         ),
-      if (!reader.isLoading)
+        MenuEntry(
+          icon: Icons.menu,
+          text: "Chapters".tl,
+          onClick: () => context.readerScaffold.openChapterDrawer(),
+        ),
+        MenuEntry(
+          icon: Icons.fullscreen,
+          text: "Fullscreen".tl,
+          onClick: () => context.reader.fullscreen(),
+        ),
+        MenuEntry(
+          icon: Icons.exit_to_app,
+          text: "Exit".tl,
+          onClick: () => context.pop(),
+        ),
+      ],
+      if (ref != null) ...[
+        MenuEntry(
+          icon: Icons.image_outlined,
+          text: "View Original Image".tl,
+          onClick: () => _viewOriginalImage(ref),
+        ),
+        if (App.isDesktop)
+          MenuEntry(
+            icon: Icons.copy,
+            text: "Copy Image".tl,
+            onClick: () => _copyImage(ref),
+          ),
         MenuEntry(
           icon: Icons.download_outlined,
           text: "Save Image".tl,
-          onClick: () => saveImage(location),
+          onClick: () => _saveImage(ref),
         ),
+      ],
     ]);
   }
 
-  String? _longPressAction;
-
-  void onLongPressedUp(Offset location) {
-    if (_longPressAction == 'zoom') {
-      reader.imageViewController?.handleLongPressUp(location);
-    }
-    _longPressAction = null;
-  }
-
-  void onLongPressedDown(Offset location) {
-    _longPressAction =
-        (reader.readerSetting('longPressAction') as String?) ??
-        (reader.readerSetting('enableLongPressToZoom') == true
-            ? 'zoom'
-            : 'none');
-    switch (_longPressAction) {
-      case 'zoom':
-        reader.imageViewController?.handleLongPressDown(location);
-      case 'autoReading':
-        reader.autoReading.toggle();
-      default:
-        break;
-    }
+  void _viewOriginalImage(ReaderImageReference ref) {
+    final future = loadReaderOriginalImageBytes(
+      ref,
+      fallbackSourceKey: ref.sourceKey ?? reader.type.sourceKey,
+    );
+    context.to<void>(
+      () => FutureBuilder<Uint8List>(
+        future: future,
+        builder: (context, snapshot) {
+          final bytes = snapshot.data;
+          final Widget body;
+          if (snapshot.hasError) {
+            body = NetworkError(
+              message: snapshot.error.toString(),
+              withAppbar: false,
+            );
+          } else if (bytes == null) {
+            body = const Center(child: CircularProgressIndicator());
+          } else {
+            body = PhotoView(
+              imageProvider: MemoryImage(bytes),
+              filterQuality: FilterQuality.medium,
+              backgroundDecoration: BoxDecoration(
+                color: context.colorScheme.surface,
+              ),
+              minScale: PhotoViewComputedScale.contained,
+              maxScale: PhotoViewComputedScale.covered * 3,
+              errorBuilder: (context, error, _, _) =>
+                  NetworkError(message: error.toString(), withAppbar: false),
+            );
+          }
+          return Scaffold(
+            appBar: Appbar(
+              title: Text("View Original Image".tl),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.save_alt),
+                  tooltip: "Save Image".tl,
+                  onPressed: bytes == null
+                      ? null
+                      : () => _saveImage(ref, bytes: bytes),
+                ),
+              ],
+            ),
+            body: body,
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -571,48 +640,38 @@ class ReaderGestureDetectorState
     try {
       return await loadReaderOriginalImageBytes(
         ref,
-        fallbackSourceKey: reader.type.sourceKey,
+        fallbackSourceKey: ref.sourceKey ?? reader.type.sourceKey,
       );
     } catch (e) {
-      context.showMessage(message: e.toString());
+      if (mounted) context.showMessage(message: e.toString());
       return null;
     }
   }
 
-  void copyImage(Offset location) async {
-    var controller = reader.imageViewController;
-    if (controller == null) return;
-    final ref = controller.getImageReferenceByOffset(location);
-    if (ref == null) {
-      context.showMessage(message: "No Image".tl);
-      return;
-    }
-    var image = await _loadImageBytesFromReference(ref);
+  Future<void> _copyImage(ReaderImageReference ref) async {
+    final image = await _loadImageBytesFromReference(ref);
     if (image != null) {
-      writeImageToClipboard(image);
+      await writeImageToClipboard(image);
     }
   }
 
-  void saveImage(Offset location) async {
-    var controller = reader.imageViewController;
-    if (controller == null) return;
-    final ref = controller.getImageReferenceByOffset(location);
-    if (ref == null) {
-      context.showMessage(message: "No Image".tl);
-      return;
-    }
-    var image = await _loadImageBytesFromReference(ref);
-    if (image != null) {
-      var filetype = detectFileType(image);
-      var page = ref.page ?? reader.page;
-      var chapter = ref.chapter ?? reader.chapter;
-      final filename = buildReaderImageFileName(
-        reader.widget.name,
-        chapter,
-        page,
-        filetype.ext,
-      );
-      saveFile(filename: filename, data: image);
+  Future<void> _saveImage(ReaderImageReference ref, {Uint8List? bytes}) async {
+    final page = ref.page ?? reader.page;
+    final chapter = ref.chapter ?? reader.chapter;
+    final title = reader.widget.name;
+    final image = bytes ?? await _loadImageBytesFromReference(ref);
+    if (image == null || IO.isSelectingFiles) return;
+    final filetype = detectFileType(image);
+    final filename = buildReaderImageFileName(
+      title,
+      chapter,
+      page,
+      filetype.ext,
+    );
+    try {
+      await saveFile(filename: filename, data: image);
+    } catch (e) {
+      if (mounted) context.showMessage(message: e.toString());
     }
   }
 }

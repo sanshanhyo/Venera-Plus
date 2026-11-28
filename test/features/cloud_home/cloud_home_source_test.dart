@@ -67,6 +67,8 @@ void main() {
       final source = ComicSource.find(key)!;
       final engine = RemoteLibraryEngines.find(key)!;
       expect(source.explorePages, isNotEmpty);
+      expect(source.searchPageData, isNotNull);
+      expect(source.handleClickTagEvent, isNotNull);
       expect(readCloudHomeSources(), isEmpty);
       expect(store.calls, isEmpty);
       await ensureImportedCloudHomeSource(_importedLibrary, accounts: accounts);
@@ -88,7 +90,13 @@ void main() {
           const RemoteLocation(accountId: 'drive', directory: 'Comic'),
         ).sourceKey,
       );
-      expect(ComicSource.find(firstKey)!.explorePages, isEmpty);
+      final source = ComicSource.find(firstKey)!;
+      expect(source.explorePages, isEmpty);
+      expect(source.searchPageData, isNull);
+      expect(source.handleClickTagEvent, isNull);
+      final engine = RemoteLibraryEngines.find(firstKey)!;
+      expect((await engine.loadComics(1)).error, isFalse);
+      expect((await engine.availableTags()).error, isFalse);
       expect(store.calls, isEmpty);
       await RemoteLibraryEngines.find(firstKey)!.synchronize(force: true);
       expect(store.calls, isEmpty);

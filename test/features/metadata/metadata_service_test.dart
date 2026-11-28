@@ -1012,6 +1012,99 @@ void main() {
   );
 
   test(
+    'local category and tag filters include visible metadata before pagination',
+    () async {
+      store.dispose();
+      store = MetadataStore.app;
+      service = makeService(store);
+      LocalManager.debugSkipComicSourceInit = true;
+      final manager = LocalManager();
+      await manager.init();
+      for (var index = 0; index < 22; index++) {
+        final id = 'book-${index.toString().padLeft(2, '0')}';
+        await manager.add(
+          LocalComic(
+            id: id,
+            title: 'Original $id',
+            subtitle: index == 20 ? '' : 'Sample artist',
+            tags: index == 20
+                ? const ['原标签']
+                : index == 21
+                ? const ['轻悬疑', '校园']
+                : const ['标签:悬疑', '校园'],
+            directory: id,
+            chapters: null,
+            cover: 'cover.png',
+            comicType: ComicType.local,
+            downloadedChapters: [],
+            createdAt: DateTime(2026),
+          ),
+        );
+      }
+      final category = manager.createComicCategory('Selected')!;
+      manager.moveComicsToCategory([
+        manager.find('book-20', ComicType.local)!,
+      ], category);
+      await service.save(
+        sourceKey: 'local',
+        comicId: 'book-20',
+        result: MetadataResult(
+          reference: _reference,
+          title: 'Visible title',
+          authors: const ['Sample artist'],
+          tags: const {
+            '标签': ['悬疑', '校园'],
+          },
+          fetchedAt: DateTime.utc(2026, 10, 30),
+        ),
+        cacheCover: false,
+      );
+      const selectedTags = [' 悬疑 ', '校园'];
+      expect(
+        manager
+            .search('sample ARTIST', categoryId: category, tags: selectedTags)
+            .map((book) => book.id),
+        ['book-20'],
+      );
+      expect(
+        manager.search(
+          'sample ARTIST',
+          categoryId: LocalManager.uncategorized,
+          tags: selectedTags,
+        ),
+        hasLength(20),
+      );
+      expect(
+        manager.availableTags(category),
+        unorderedEquals(['原标签', '悬疑', '校园']),
+      );
+      final first = await manager.searchPage(
+        1,
+        keyword: 'sample ARTIST',
+        tags: selectedTags,
+      );
+      final second = await manager.searchPage(
+        2,
+        keyword: 'sample ARTIST',
+        tags: selectedTags,
+      );
+      expect(first.subData, 2);
+      expect(first.data, hasLength(20));
+      expect(second.subData, 2);
+      expect(second.data.single.id, 'book-20');
+      await service.remove('local', 'book-20');
+      final restored = await manager.searchPage(
+        2,
+        keyword: 'sample ARTIST',
+        tags: selectedTags,
+      );
+      expect(restored.subData, 1);
+      expect(restored.data, isEmpty);
+      expect(manager.availableTags(category), ['原标签']);
+    },
+  );
+
+  test(
     'local search and name sorting use visible metadata and removal restores original results',
     () async {
       store.dispose();
