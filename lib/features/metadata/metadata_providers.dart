@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/network/proxy.dart';
 
@@ -102,11 +103,13 @@ class MetadataProviders implements MetadataGateway {
     Uri? ehApiUri,
     Uri? jmBaseUri,
     Uri? jmCoverBaseUri,
+    ComicSourceResolver? picComicSourceResolver,
     this.requestInterval = const Duration(seconds: 2),
   }) : _dio = dio ?? createMetadataDio(),
        ehApiUri = normalizeEhApiUrl((ehApiUri ?? defaultEhApiUri).toString()),
        jmBaseUri = _origin(jmBaseUri ?? defaultJmBaseUri),
-       jmCoverBaseUri = _origin(jmCoverBaseUri ?? defaultJmCoverBaseUri);
+       jmCoverBaseUri = _origin(jmCoverBaseUri ?? defaultJmCoverBaseUri),
+       _picComicSourceResolver = picComicSourceResolver ?? ComicSource.find;
 
   static final defaultJmBaseUri = Uri.parse('https://18comic.vip');
   static final defaultJmCoverBaseUri = Uri.parse(
@@ -117,6 +120,13 @@ class MetadataProviders implements MetadataGateway {
   static final _ehPath = RegExp(r'^/g/([1-9][0-9]*)/([a-fA-F0-9]{10})/?$');
   static final _jmPath = RegExp(r'^/album/([1-9][0-9]*)/?$');
   static final _jmId = RegExp(r'^(?:[jJ][mM])?([1-9][0-9]*)$');
+  static final _picComicId = RegExp(r'^[a-fA-F0-9]{24}$');
+  static final _picComicShareUri = RegExp(
+    r'^(?:pika://comic/[a-f0-9]{24}/?|https?://pika/comic/[a-f0-9]{24}/?)$',
+    caseSensitive: false,
+  );
+  static final _picComicPath = RegExp(r'^/comic/([a-fA-F0-9]{24})/?$');
+  static final _pikaComicPath = RegExp(r'^/([a-fA-F0-9]{24})/?$');
   static final _wrappedHtml = RegExp(
     r'''const\s+html\s*=\s*base64DecodeUtf8\("([A-Za-z0-9+/=\r\n]+)"\)''',
   );
@@ -125,9 +135,15 @@ class MetadataProviders implements MetadataGateway {
   final Uri ehApiUri;
   final Uri jmBaseUri;
   final Uri jmCoverBaseUri;
+  final ComicSourceResolver _picComicSourceResolver;
   final Duration requestInterval;
   Future<void> _tail = Future<void>.value();
   DateTime? _lastRequestAt;
+
+  bool get picComicSourceAvailable {
+    final source = _picComicSourceResolver('picacg');
+    return source?.key == 'picacg' && source?.loadComicInfo != null;
+  }
 
   static Uri normalizeEhApiUrl(String input) {
     final value = input.trim();
@@ -170,11 +186,15 @@ class MetadataProviders implements MetadataGateway {
       (!uri.hasPort || uri.port == 443);
 
   static bool _isPrivateHost(String host) {
-    final value = host.toLowerCase();
+    final value = host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
     return value == 'localhost' ||
         value.endsWith('.localhost') ||
         value.endsWith('.local') ||
+        value.endsWith('.internal') ||
+        value.endsWith('.lan') ||
+        value.endsWith('.home') ||
         !value.contains('.') ||
+        RegExp(r'^[0-9.]+$').hasMatch(value) ||
         InternetAddress.tryParse(value) != null;
   }
 
@@ -192,7 +212,16 @@ class MetadataProviders implements MetadataGateway {
     MetadataProviderId? provider,
   }) {
     final value = input.trim();
-    if (provider != MetadataProviderId.ehentai) {
+    if (provider == null || provider == MetadataProviderId.piccomic) {
+      final picComic = _parsePicComicReference(value);
+      if (picComic != null) return picComic;
+      if (provider == MetadataProviderId.piccomic) {
+        throw const FormatException(
+          'Enter a PicComic ID or a pika comic share link.',
+        );
+      }
+    }
+    if (provider == null || provider == MetadataProviderId.jmcomic) {
       final match = _jmId.firstMatch(value);
       if (match != null) {
         final id = _id(match[1]!);
@@ -211,7 +240,7 @@ class MetadataProviders implements MetadataGateway {
       );
     }
     final host = uri.host.toLowerCase();
-    if (provider != MetadataProviderId.jmcomic &&
+    if ((provider == null || provider == MetadataProviderId.ehentai) &&
         const {'e-hentai.org', 'exhentai.org'}.contains(host)) {
       final match = _ehPath.firstMatch(uri.path);
       if (match == null) {
@@ -226,7 +255,8 @@ class MetadataProviders implements MetadataGateway {
         sourceUrl: 'https://$host/g/$id/$token/',
       );
     }
-    if (provider != MetadataProviderId.ehentai && host == jmBaseUri.host) {
+    if ((provider == null || provider == MetadataProviderId.jmcomic) &&
+        host == jmBaseUri.host) {
       final match = _jmPath.firstMatch(uri.path);
       if (match != null) {
         final id = _id(match[1]!);
@@ -242,6 +272,68 @@ class MetadataProviders implements MetadataGateway {
     );
   }
 
+  static MetadataReference? _parsePicComicReference(String input) {
+    String? id;
+    if (_picComicId.hasMatch(input)) {
+      id = input;
+    } else {
+      // Uri normalises explicit default ports away, so validate the original
+      // share syntax before inspecting its parsed host and path.
+      if (!_picComicShareUri.hasMatch(input)) return null;
+      final uri = Uri.tryParse(input);
+      if (uri == null ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment ||
+          input.contains('\\')) {
+        return null;
+      }
+      if (uri.scheme == 'pika' && uri.host == 'comic' && !uri.hasPort) {
+        id = _pikaComicPath.firstMatch(uri.path)?[1];
+      } else if (const {'http', 'https'}.contains(uri.scheme) &&
+          uri.host == 'pika' &&
+          !uri.hasPort) {
+        id = _picComicPath.firstMatch(uri.path)?[1];
+      }
+    }
+    if (id == null) return null;
+    id = id.toLowerCase();
+    return MetadataReference(
+      provider: MetadataProviderId.piccomic,
+      id: id,
+      sourceUrl: 'pika://comic/$id/',
+    );
+  }
+
+  /// Picacg supplies the CDN hostname in its comic details. Its public thumbnail
+  /// route needs no account credentials; keep it on HTTPS and within /static/.
+  static bool isAllowedPicComicCoverUri(Uri uri) {
+    if (!_isHttpsUri(uri) ||
+        _isPrivateHost(uri.host) ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.toString().contains('\\') ||
+        !uri.path.startsWith('/static/')) {
+      return false;
+    }
+    final path = uri.path.substring('/static/'.length);
+    if (path.isEmpty) return false;
+    try {
+      return path.split('/').every((segment) {
+        final decoded = Uri.decodeComponent(segment);
+        return decoded.isNotEmpty &&
+            decoded != '.' &&
+            decoded != '..' &&
+            !decoded.contains('/') &&
+            !decoded.contains('\\') &&
+            !decoded.contains('%') &&
+            !decoded.contains(RegExp(r'[\x00-\x1f\x7f]'));
+      });
+    } on FormatException {
+      return false;
+    }
+  }
+
   @override
   bool isAllowedCoverUri(MetadataProviderId provider, Uri uri) {
     if (!_isHttpsUri(uri) || uri.hasFragment) return false;
@@ -252,6 +344,7 @@ class MetadataProviders implements MetadataGateway {
             host.endsWith('.ehgt.org') ||
             host == 's.exhentai.org',
       MetadataProviderId.jmcomic => host == jmCoverBaseUri.host,
+      MetadataProviderId.piccomic => isAllowedPicComicCoverUri(uri),
     };
   }
 
@@ -280,14 +373,27 @@ class MetadataProviders implements MetadataGateway {
       return switch (verified.provider) {
         MetadataProviderId.ehentai => await _fetchEh(verified),
         MetadataProviderId.jmcomic => await _fetchJm(verified),
+        MetadataProviderId.piccomic => await _fetchPicComic(verified),
       };
     } finally {
       completer.complete();
     }
   }
 
-  /// Tests the service endpoint without fetching or binding a comic.
-  Future<void> testConnection(MetadataProviderId provider) async {
+  /// Checks service access without creating or changing a metadata binding.
+  /// PicComic uses a supplied comic reference through the installed source.
+  Future<void> testConnection(
+    MetadataProviderId provider, {
+    String? picComicReference,
+  }) async {
+    if (provider == MetadataProviderId.piccomic) {
+      final reference = parseReference(
+        picComicReference ?? '',
+        provider: provider,
+      );
+      await fetch(reference);
+      return;
+    }
     if (provider == MetadataProviderId.ehentai) {
       final text = await _requestText(
         ehApiUri,
@@ -330,6 +436,77 @@ class MetadataProviders implements MetadataGateway {
         'The metadata source returned an invalid website response.',
       );
     }
+  }
+
+  Future<MetadataResult> _fetchPicComic(MetadataReference reference) async {
+    final source = _picComicSourceResolver('picacg');
+    if (source?.key != 'picacg' || source?.loadComicInfo == null) {
+      throw const MetadataProviderException(
+        'Install the Picacg comic source before using PicComic metadata.',
+      );
+    }
+    if (!source!.isLogged) {
+      throw const MetadataProviderException(
+        'Sign in to the Picacg comic source before using PicComic metadata.',
+      );
+    }
+    final ComicDetails details;
+    try {
+      // Direct source details intentionally avoid reading-cache metadata
+      // overlays and reuse the source's own authorised account and transport.
+      final response = await source.loadComicInfo!(reference.id).timeout(
+        const Duration(seconds: 20),
+      );
+      final loaded = response.dataOrNull;
+      if (response.error || loaded == null) {
+        throw const MetadataProviderException(
+          'PicComic could not read this comic. Check the source account and link.',
+        );
+      }
+      details = loaded;
+    } on TimeoutException {
+      throw const MetadataProviderException('The metadata request timed out.');
+    } catch (_) {
+      // Source errors may include credentials or request headers. Keep them out
+      // of this panel and its persisted metadata.
+      throw const MetadataProviderException(
+        'PicComic could not read this comic. Check the source account and link.',
+      );
+    }
+    if (details.sourceKey != 'picacg' ||
+        details.comicId.toLowerCase() != reference.id) {
+      throw const MetadataProviderException(
+        'PicComic returned an unexpected comic.',
+      );
+    }
+    final title = _normalizedText(details.title);
+    if (title.isEmpty) {
+      throw const MetadataProviderException(
+        'PicComic returned no comic title.',
+      );
+    }
+    final tags = <String, List<String>>{};
+    for (final entry in details.tags.entries) {
+      final namespace = switch (entry.key.trim().toLowerCase()) {
+        'author' => 'author',
+        'chinese team' => 'group',
+        'categories' => 'category',
+        'tags' => 'tags',
+        _ => entry.key.trim(),
+      };
+      for (final value in entry.value) {
+        _addTag(tags, namespace, _normalizedText(value));
+      }
+    }
+    return MetadataResult(
+      reference: reference,
+      title: title,
+      authors: tags['author'] ?? const [],
+      tags: tags,
+      description: details.description?.trim() ?? '',
+      coverUrl: _validatedCover(reference.provider, details.cover),
+      pageCount: _positiveInt(details.maxPage),
+    );
   }
 
   Future<String> _requestText(

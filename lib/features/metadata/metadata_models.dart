@@ -1,6 +1,16 @@
 import 'dart:convert';
 
-enum MetadataProviderId { ehentai, jmcomic }
+enum MetadataProviderId {
+  ehentai,
+  jmcomic,
+  piccomic;
+
+  String get displayName => switch (this) {
+    ehentai => 'E-Hentai',
+    jmcomic => 'JMComic',
+    piccomic => 'PicComic',
+  };
+}
 
 class MetadataReference {
   const MetadataReference({

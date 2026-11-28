@@ -93,9 +93,7 @@ class _SourcesAndServicesSettingsState
         for (final provider in MetadataProviderId.values)
           CallbackSetting(
             key: Key('${provider.name}-settings-entry'),
-            title: provider == MetadataProviderId.ehentai
-                ? 'E-Hentai'
-                : 'JMComic',
+            title: provider.displayName,
             subtitle: 'Metadata connection settings'.tl,
             callback: () => showPopUpWidget(
               context,

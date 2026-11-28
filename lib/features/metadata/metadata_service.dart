@@ -91,6 +91,13 @@ class MetadataService {
   ComicDetails applyDetails(ComicDetails details) =>
       store.applyDetails(details);
 
+  bool get picComicSourceAvailable {
+    final gateway = _gateway;
+    if (gateway is MetadataProviders) return gateway.picComicSourceAvailable;
+    final source = ComicSource.find('picacg');
+    return source?.key == 'picacg' && source?.loadComicInfo != null;
+  }
+
   String get ehApiUrl =>
       store.preference('ehApiUrl') ??
       MetadataProviders.defaultEhApiUri.toString();
@@ -116,7 +123,12 @@ class MetadataService {
     String? ehApiUrl,
     String? jmBaseUrl,
     String? jmCoverBaseUrl,
+    String? picComicReference,
   }) async {
+    if (provider == MetadataProviderId.piccomic) {
+      await fetch(picComicReference ?? '', provider: provider);
+      return;
+    }
     final eh = MetadataProviders.normalizeEhApiUrl(ehApiUrl ?? this.ehApiUrl);
     final base = MetadataProviders.normalizeJmOrigin(
       jmBaseUrl ?? this.jmBaseUrl,
@@ -327,10 +339,16 @@ class MetadataService {
     if (uri == null) {
       throw const MetadataCoverException('No cover is available.');
     }
+    final picComicCover =
+        result.reference.provider == MetadataProviderId.piccomic;
+    final originalUri = uri;
     try {
       for (var redirects = 0; redirects <= 3; redirects++) {
         _checkCoverCancellation(cancelToken);
-        if (!_gateway.isAllowedCoverUri(result.reference.provider, uri!)) {
+        if (!_gateway.isAllowedCoverUri(result.reference.provider, uri!) ||
+            (picComicCover &&
+                (!MetadataProviders.isAllowedPicComicCoverUri(uri) ||
+                    uri.origin != originalUri.origin))) {
           throw const MetadataCoverException(
             'The cover address is not allowed.',
           );
@@ -343,6 +361,7 @@ class MetadataService {
             followRedirects: false,
             maxRedirects: 0,
             validateStatus: (_) => true,
+            headers: picComicCover ? {'User-Agent': 'okhttp/3.8.1'} : null,
           ),
         );
         final status = response.statusCode ?? 0;

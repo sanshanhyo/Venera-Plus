@@ -97,6 +97,28 @@ void main() {
     expect(changes, 1);
   });
 
+  testWidgets(
+    'PicComic reference uses the selected provider in the comic panel',
+    (tester) async {
+      final service = _Service();
+      await _pumpPanel(tester, service);
+      await tester.tap(find.byKey(const Key('metadata-provider')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PicComic').last);
+      await tester.pumpAndSettle();
+      expect(find.text('PicComic share link or ID'), findsOneWidget);
+      const reference = 'pika://comic/0123456789abcdef01234567/';
+      await tester.enterText(
+        find.byKey(const Key('metadata-reference')),
+        reference,
+      );
+      await _tap(tester, 'metadata-fetch');
+      expect(service.providers, [MetadataProviderId.piccomic]);
+      expect(service.requests, [reference]);
+      expect(service.savedPolicies, isEmpty);
+    },
+  );
+
   testWidgets('cover cache selection reaches save independently of metadata', (
     tester,
   ) async {

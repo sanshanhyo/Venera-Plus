@@ -58,6 +58,49 @@ void main() {
     expect(service.jmCoverBaseUrl, 'https://cover.example');
   });
 
+  testWidgets('PicComic tests a share reference without saving settings', (
+    tester,
+  ) async {
+    final service = _Service();
+    await _pump(tester, service, MetadataProviderId.piccomic);
+    expect(find.text('PicComic'), findsOneWidget);
+    expect(find.text('Picacg source is available'), findsOneWidget);
+    expect(find.byKey(const Key('metadata-service-save')), findsNothing);
+    expect(
+      find.byKey(const Key('metadata-service-cover-address')),
+      findsNothing,
+    );
+    const reference = 'pika://comic/0123456789abcdef01234567/';
+    await tester.enterText(
+      find.byKey(const Key('metadata-service-address')),
+      reference,
+    );
+    await _tap(tester, 'metadata-service-test');
+    expect(service.tests.single, [
+      MetadataProviderId.piccomic,
+      null,
+      null,
+      null,
+    ]);
+    expect(service.picComicReference, reference);
+    expect(service.saves, 0);
+    expect(find.text('Connection successful'), findsOneWidget);
+  });
+
+  testWidgets('PicComic explains the missing source prerequisite', (
+    tester,
+  ) async {
+    final service = _Service()..picComicSourceAvailable = false;
+    await _pump(tester, service, MetadataProviderId.piccomic);
+    expect(
+      find.text(
+        'Picacg source is not installed or cannot load comic information',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('metadata-service-save')), findsNothing);
+  });
+
   testWidgets('test failure is visible and pending tests disable edits', (
     tester,
   ) async {
@@ -129,6 +172,9 @@ class _Service implements MetadataService {
   String jmBaseUrl = 'https://18comic.vip';
   @override
   String jmCoverBaseUrl = 'https://images.example';
+  @override
+  bool picComicSourceAvailable = true;
+  String? picComicReference;
   int saves = 0;
   final tests = <List<Object?>>[];
   Completer<void>? pending;
@@ -155,7 +201,9 @@ class _Service implements MetadataService {
     String? ehApiUrl,
     String? jmBaseUrl,
     String? jmCoverBaseUrl,
+    String? picComicReference,
   }) async {
+    this.picComicReference = picComicReference;
     tests.add([provider, ehApiUrl, jmBaseUrl, jmCoverBaseUrl]);
     await pending?.future;
   }

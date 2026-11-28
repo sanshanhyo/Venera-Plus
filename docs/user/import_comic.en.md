@@ -219,15 +219,17 @@ When the user manually binds a Bangumi subject from comic details, that explicit
 
 Bangumi bindings are isolated by library and comic identity. Newly created libraries use independent library IDs. Legacy WebDAV libraries retain their identity derived from the normalized server URL, username, and original remote root path. Changing only a password retains bindings, and comics at the same path in different libraries have separate bindings. Selecting **Finished reading** refreshes both the remote collection and subject totals, then submits episode and volume progress together. Higher remote progress and higher values explicitly entered by the user are retained.
 
-### Complete EH/JM Information After Import
+### Complete E-Hentai, JMComic and PicComic Information After Import
 
 For a local comic, use the item or single-selection menu under `Library` → `Local Comics`. For a WebDAV comic, open the comic details page and choose **Complete information** from its More menu. Enter a complete E-Hentai gallery link or a JM ID/album link, review the fetched details, then confirm to save them.
 
-Supplemental information is saved on this device and applied to that comic. It is not written to a WebDAV `metadata.json` file. An E-Hentai reference uses the gallery ID and token from its link. On first use, JM website and cover addresses can be adjusted under **JM connection settings**. Automatic matching from local filenames is not available yet.
+Supplemental information is saved on this device and applied to that comic. It is not written to a WebDAV `metadata.json` file. An E-Hentai reference uses the gallery ID and token from its link. E-Hentai API and JMComic website/cover addresses can be adjusted under **Sources and services** or the comic panel’s **Connection settings**. Automatic matching from local filenames is not available yet.
 
 Cover caching has its own setting. When disabled, the cover is shown without keeping a local copy; when enabled, a copy is saved locally. If cover caching fails, the retrieved text information is still saved and a notice is shown. Removing the supplemental information restores the comic's original title, author, tags, and cover.
 
 Sources: [E-Hentai API](https://ehwiki.org/wiki/API), [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python).
+
+PicComic accepts a 24-character hexadecimal comic ID, `pika://comic/<id>/`, or `https://pika/comic/<id>/`. Install **Picacg** from the [Venera source repository](https://github.com/Venera-Works/venera-configs) under Content sources and sign in to that source first. PicComic reuses its account and detail-loading capability. Under **Sources and services → PicComic**, enter a share link or ID to test reading without saving a comic binding. Use **Complete information → PicComic** on a local or cloud comic to preview and save the result. Source availability indicates that the extension is installed; a successful reading test also requires a working account and connection.
 
 ### Metadata-Marked Nested Layout
 

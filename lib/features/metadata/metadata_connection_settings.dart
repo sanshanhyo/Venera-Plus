@@ -31,6 +31,8 @@ class _MetadataConnectionSettingsPageState
   String? _status;
   bool _isError = false;
 
+  bool get _isPicComic => widget.provider == MetadataProviderId.piccomic;
+
   bool get _isEh => widget.provider == MetadataProviderId.ehentai;
 
   @override
@@ -40,8 +42,10 @@ class _MetadataConnectionSettingsPageState
     var cover = '';
     try {
       _service = widget.service ?? MetadataService();
-      address = _isEh ? _service.ehApiUrl : _service.jmBaseUrl;
-      if (!_isEh) cover = _service.jmCoverBaseUrl;
+      address = _isPicComic
+          ? ''
+          : (_isEh ? _service.ehApiUrl : _service.jmBaseUrl);
+      if (!_isEh && !_isPicComic) cover = _service.jmCoverBaseUrl;
     } catch (_) {
       _available = false;
       _isError = true;
@@ -83,8 +87,11 @@ class _MetadataConnectionSettingsPageState
         await _service.testConnection(
           widget.provider,
           ehApiUrl: _isEh ? _address.text.trim() : null,
-          jmBaseUrl: _isEh ? null : _address.text.trim(),
-          jmCoverBaseUrl: _isEh ? null : _coverAddress.text.trim(),
+          jmBaseUrl: _isEh || _isPicComic ? null : _address.text.trim(),
+          jmCoverBaseUrl: _isEh || _isPicComic
+              ? null
+              : _coverAddress.text.trim(),
+          picComicReference: _isPicComic ? _address.text.trim() : null,
         );
       }
       if (!mounted) return;
@@ -113,7 +120,7 @@ class _MetadataConnectionSettingsPageState
 
   @override
   Widget build(BuildContext context) => PopUpWidgetScaffold(
-    title: _isEh ? 'E-Hentai' : 'JMComic',
+    title: widget.provider.displayName,
     body: SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -123,6 +130,20 @@ class _MetadataConnectionSettingsPageState
             'These settings also apply to Complete information for individual comics.'
                 .tl,
           ),
+          if (_isPicComic) ...[
+            const SizedBox(height: 16),
+            Text(
+              'Install Picacg in Content sources and sign in there. PicComic uses that source to read information.'
+                  .tl,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              (_available && _service.picComicSourceAvailable
+                      ? 'Picacg source is available'
+                      : 'Picacg source is not installed or cannot load comic information')
+                  .tl,
+            ),
+          ],
           const SizedBox(height: 16),
           TextField(
             key: const Key('metadata-service-address'),
@@ -132,12 +153,14 @@ class _MetadataConnectionSettingsPageState
             enableSuggestions: false,
             keyboardType: TextInputType.url,
             decoration: InputDecoration(
-              labelText: _isEh ? 'API address'.tl : 'Website address'.tl,
+              labelText: _isPicComic
+                  ? 'PicComic share link or ID'.tl
+                  : (_isEh ? 'API address'.tl : 'Website address'.tl),
               border: const OutlineInputBorder(),
             ),
             onChanged: _edited,
           ),
-          if (!_isEh) ...[
+          if (!_isEh && !_isPicComic) ...[
             const SizedBox(height: 16),
             TextField(
               key: const Key('metadata-service-cover-address'),
@@ -155,7 +178,10 @@ class _MetadataConnectionSettingsPageState
           ],
           const SizedBox(height: 16),
           Text(
-            _isEh
+            _isPicComic
+                ? 'Reads information using the installed Picacg source. Testing does not save a comic binding.'
+                      .tl
+                : _isEh
                 ? 'Tests the metadata API using the current fields. Testing does not save settings.'
                       .tl
                 : 'Tests the JMComic website using the current fields. Individual comics and covers are checked when fetching information. Testing does not save settings.'
@@ -167,12 +193,13 @@ class _MetadataConnectionSettingsPageState
             onPressed: _available && !_busy ? () => _run(save: false) : null,
             child: Text('Test connection'.tl),
           ),
-          const SizedBox(height: 8),
-          FilledButton(
-            key: const Key('metadata-service-save'),
-            onPressed: _available && !_busy ? () => _run(save: true) : null,
-            child: Text('Save'.tl),
-          ),
+          if (!_isPicComic) const SizedBox(height: 8),
+          if (!_isPicComic)
+            FilledButton(
+              key: const Key('metadata-service-save'),
+              onPressed: _available && !_busy ? () => _run(save: true) : null,
+              child: Text('Save'.tl),
+            ),
           if (_busy)
             const Padding(
               padding: EdgeInsets.all(16),

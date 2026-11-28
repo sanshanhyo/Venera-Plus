@@ -261,6 +261,10 @@ class _MetadataPanelState extends State<MetadataPanel> {
                 value: MetadataProviderId.jmcomic,
                 child: Text('JMComic'),
               ),
+              DropdownMenuItem(
+                value: MetadataProviderId.piccomic,
+                child: Text('PicComic'),
+              ),
             ],
             onChanged: _disabled
                 ? null
@@ -300,9 +304,11 @@ class _MetadataPanelState extends State<MetadataPanel> {
             minLines: 1,
             decoration: InputDecoration(
               labelText: 'Source link or ID'.tl,
-              helperText: _provider == MetadataProviderId.ehentai
-                  ? 'E-Hentai gallery link'.tl
-                  : 'JMComic ID or album link'.tl,
+              helperText: switch (_provider) {
+                MetadataProviderId.ehentai => 'E-Hentai gallery link'.tl,
+                MetadataProviderId.jmcomic => 'JMComic ID or album link'.tl,
+                MetadataProviderId.piccomic => 'PicComic share link or ID'.tl,
+              },
               border: const OutlineInputBorder(),
             ),
             onChanged: (_) => _clearPreview(),
@@ -327,11 +333,7 @@ class _MetadataPanelState extends State<MetadataPanel> {
             const SizedBox(height: 16),
             Text(
               'Saved source: @source'.tlParams({
-                'source':
-                    _binding!.result.reference.provider ==
-                        MetadataProviderId.ehentai
-                    ? 'E-Hentai'
-                    : 'JMComic',
+                'source': _binding!.result.reference.provider.displayName,
               }),
             ),
             Text(

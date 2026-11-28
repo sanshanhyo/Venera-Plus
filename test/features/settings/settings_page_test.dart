@@ -163,6 +163,7 @@ void main() {
       expect(bangumiEntry, findsOneWidget);
       expect(find.byKey(const Key('ehentai-settings-entry')), findsOneWidget);
       expect(find.byKey(const Key('jmcomic-settings-entry')), findsOneWidget);
+      expect(find.byKey(const Key('piccomic-settings-entry')), findsOneWidget);
       expect(find.byKey(const Key('data-sync-entry')), findsNothing);
       await tester.ensureVisible(bangumiEntry);
       await tester.tap(
