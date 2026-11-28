@@ -264,7 +264,9 @@ void main() {
   test(
     'reading stats keep base metadata across async writes and close',
     () async {
-      final manager = HistoryManager.create();
+      final previousManager = HistoryManager.cache;
+      HistoryManager.cache = null;
+      final manager = HistoryManager();
       await manager.init();
       try {
         store.save(_binding(_source, 'book'));
@@ -300,6 +302,7 @@ void main() {
       } finally {
         await manager.waitForAsyncWrites();
         if (manager.isInitialized) manager.close();
+        HistoryManager.cache = previousManager;
       }
     },
   );

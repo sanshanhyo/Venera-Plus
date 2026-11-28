@@ -240,7 +240,10 @@ class _Accounts extends RemoteStorageAccounts {
   _Accounts(this.store);
   final _Store store;
   @override
-  RemoteFileStore storeFor(String accountId) => store;
+  RemoteFileStore storeFor(
+    String accountId, {
+    bool optimizeWebDavTransfers = false,
+  }) => store;
 }
 
 class _Store implements RemoteFileStore {
