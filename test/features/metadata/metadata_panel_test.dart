@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/features/metadata/metadata_panel.dart';
+import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
 
 final _result = MetadataResult(
@@ -129,47 +130,30 @@ void main() {
     expect(service.savedPolicies, isEmpty);
   });
 
-  testWidgets('JM addresses can be changed before fetching information', (
+  testWidgets('comic panel shares explicitly saved JMComic settings', (
     tester,
   ) async {
     final service = _Service()..binding = _binding();
     await _pumpPanel(tester, service);
-    await _tap(tester, 'metadata-jm-settings');
+    await _tap(tester, 'metadata-connection-settings');
+    expect(find.byType(MetadataConnectionSettingsPage), findsOneWidget);
     await tester.enterText(
-      find.byKey(const Key('metadata-jm-base-url')),
+      find.byKey(const Key('metadata-service-address')),
       'https://jm.example',
     );
     await tester.enterText(
-      find.byKey(const Key('metadata-jm-cover-base-url')),
+      find.byKey(const Key('metadata-service-cover-address')),
       'https://images.example',
     );
-    await _tap(tester, 'metadata-fetch');
-
+    await _tap(tester, 'metadata-service-save');
     expect(service.configurations, [
       ['https://jm.example', 'https://images.example'],
     ]);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, 'metadata-fetch');
     expect(service.providers, [MetadataProviderId.jmcomic]);
-  });
-
-  testWidgets('expanded JM settings keep the floating label inside the clip', (
-    tester,
-  ) async {
-    final service = _Service()..binding = _binding();
-    await _pumpPanel(tester, service);
-    await _tap(tester, 'metadata-jm-settings');
-
-    final settings = find.byKey(const Key('metadata-jm-settings'));
-    final label = tester.renderObject<RenderBox>(find.text('Website address'));
-    final clip = tester.renderObject<RenderBox>(
-      find.descendant(of: settings, matching: find.byType(ClipRect)),
-    );
-    final labelBounds = MatrixUtils.transformRect(
-      label.getTransformTo(clip),
-      label.paintBounds,
-    );
-    expect(labelBounds.top, greaterThanOrEqualTo(clip.paintBounds.top));
-    expect(labelBounds.bottom, lessThanOrEqualTo(clip.paintBounds.bottom));
-    expect(tester.takeException(), isNull);
+    expect(service.configurations, hasLength(1));
   });
 
   testWidgets('fetch error stays visible without a savable result', (

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
+import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -60,8 +61,6 @@ class MetadataPanel extends StatefulWidget {
 class _MetadataPanelState extends State<MetadataPanel> {
   late final MetadataService _service;
   late final TextEditingController _input;
-  late final TextEditingController _jmBaseUrl;
-  late final TextEditingController _jmCoverBaseUrl;
   MetadataProviderId _provider = MetadataProviderId.ehentai;
   MetadataBinding? _binding;
   MetadataResult? _result;
@@ -78,13 +77,9 @@ class _MetadataPanelState extends State<MetadataPanel> {
   @override
   void initState() {
     super.initState();
-    var jmBaseUrl = '';
-    var jmCoverBaseUrl = '';
     try {
       _service = widget.service ?? MetadataService();
       _binding = _service.find(widget.sourceKey, widget.comicId);
-      jmBaseUrl = _service.jmBaseUrl;
-      jmCoverBaseUrl = _service.jmCoverBaseUrl;
     } catch (_) {
       _available = false;
       _error = 'Local information is unavailable'.tl;
@@ -99,15 +94,11 @@ class _MetadataPanelState extends State<MetadataPanel> {
     _input = TextEditingController(
       text: binding?.result.reference.sourceUrl ?? '',
     );
-    _jmBaseUrl = TextEditingController(text: jmBaseUrl);
-    _jmCoverBaseUrl = TextEditingController(text: jmCoverBaseUrl);
   }
 
   @override
   void dispose() {
     _input.dispose();
-    _jmBaseUrl.dispose();
-    _jmCoverBaseUrl.dispose();
     super.dispose();
   }
 
@@ -137,15 +128,6 @@ class _MetadataPanelState extends State<MetadataPanel> {
       _coverWarning = null;
     });
     try {
-      if (_provider == MetadataProviderId.jmcomic &&
-          (_jmBaseUrl.text.trim() != _service.jmBaseUrl ||
-              _jmCoverBaseUrl.text.trim() != _service.jmCoverBaseUrl)) {
-        await _service.configureJm(
-          baseUrl: _jmBaseUrl.text.trim(),
-          coverBaseUrl: _jmCoverBaseUrl.text.trim(),
-        );
-        if (!mounted) return;
-      }
       final result = await _service.fetch(
         _input.text.trim(),
         provider: _provider,
@@ -288,46 +270,25 @@ class _MetadataPanelState extends State<MetadataPanel> {
                     _clearPreview();
                   },
           ),
-          if (_provider == MetadataProviderId.jmcomic)
-            ExpansionTile(
-              key: const Key('metadata-jm-settings'),
-              tilePadding: EdgeInsets.zero,
-              title: Text('JM connection settings'.tl),
-              // Outlined fields paint their floating labels above their box.
-              // Keep that paint inside ExpansionTile's animated body clip.
-              childrenPadding: const EdgeInsets.only(top: 12, bottom: 12),
-              children: [
-                TextField(
-                  key: const Key('metadata-jm-base-url'),
-                  controller: _jmBaseUrl,
-                  enabled: !_disabled,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  keyboardType: TextInputType.url,
-                  decoration: InputDecoration(
-                    labelText: 'Website address'.tl,
-                    border: const OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => _clearPreview(),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('metadata-jm-cover-base-url'),
-                  controller: _jmCoverBaseUrl,
-                  enabled: !_disabled,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  keyboardType: TextInputType.url,
-                  decoration: InputDecoration(
-                    labelText: 'Cover address'.tl,
-                    border: const OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => _clearPreview(),
-                ),
-                const SizedBox(height: 8),
-                Text('Addresses are saved when you fetch information.'.tl),
-              ],
-            ),
+          TextButton.icon(
+            key: const Key('metadata-connection-settings'),
+            onPressed: _disabled
+                ? null
+                : () async {
+                    await showPopUpWidget(
+                      context,
+                      MetadataConnectionSettingsPage(
+                        provider: _provider,
+                        service: _service,
+                        onChanged: () {
+                          if (mounted) _clearPreview();
+                        },
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.settings_outlined),
+            label: Text('Connection settings'.tl),
+          ),
           const SizedBox(height: 12),
           TextField(
             key: const Key('metadata-reference'),
@@ -341,7 +302,7 @@ class _MetadataPanelState extends State<MetadataPanel> {
               labelText: 'Source link or ID'.tl,
               helperText: _provider == MetadataProviderId.ehentai
                   ? 'E-Hentai gallery link'.tl
-                  : 'JM ID or album link'.tl,
+                  : 'JMComic ID or album link'.tl,
               border: const OutlineInputBorder(),
             ),
             onChanged: (_) => _clearPreview(),

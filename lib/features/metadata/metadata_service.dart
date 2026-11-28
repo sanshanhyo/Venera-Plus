@@ -36,13 +36,12 @@ class MetadataService {
     required MetadataGateway gateway,
     required this.store,
     Dio? coverDio,
+    Dio? connectionDio,
     MetadataGateway Function(Uri, Uri)? gatewayFactory,
   }) : _gateway = gateway,
        _coverDio = coverDio ?? createMetadataDio(),
-       _gatewayFactory =
-           gatewayFactory ??
-           ((base, cover) =>
-               MetadataProviders(jmBaseUri: base, jmCoverBaseUri: cover));
+       _connectionDio = connectionDio,
+       _gatewayFactory = gatewayFactory;
 
   static MetadataService? _instance;
 
@@ -60,10 +59,12 @@ class MetadataService {
     final store = MetadataStore.app;
     if (_instance?.store != store) {
       _instance?._coverDio.close(force: true);
+      final eh = store.preference('ehApiUrl');
       final base = store.preference('jmBaseUrl');
       final cover = store.preference('jmCoverBaseUrl');
       _instance = MetadataService.withDependencies(
         gateway: MetadataProviders(
+          ehApiUri: eh == null ? null : Uri.tryParse(eh),
           jmBaseUri: base == null ? null : Uri.tryParse(base),
           jmCoverBaseUri: cover == null ? null : Uri.tryParse(cover),
         ),
@@ -76,7 +77,8 @@ class MetadataService {
   final MetadataStore store;
   MetadataGateway _gateway;
   final Dio _coverDio;
-  final MetadataGateway Function(Uri, Uri) _gatewayFactory;
+  final MetadataGateway Function(Uri, Uri)? _gatewayFactory;
+  final Dio? _connectionDio;
   Future<void> _writes = Future<void>.value();
   int _coverSequence = 0;
 
@@ -88,6 +90,52 @@ class MetadataService {
 
   ComicDetails applyDetails(ComicDetails details) =>
       store.applyDetails(details);
+
+  String get ehApiUrl =>
+      store.preference('ehApiUrl') ??
+      MetadataProviders.defaultEhApiUri.toString();
+
+  MetadataGateway _configuredGateway(Uri eh, Uri base, Uri cover) =>
+      _gatewayFactory?.call(base, cover) ??
+      MetadataProviders(ehApiUri: eh, jmBaseUri: base, jmCoverBaseUri: cover);
+
+  Future<void> configureEh({String? apiUrl}) => _serialize(() async {
+    final uri = MetadataProviders.normalizeEhApiUrl(apiUrl ?? '');
+    final gateway = _configuredGateway(
+      uri,
+      Uri.parse(jmBaseUrl),
+      Uri.parse(jmCoverBaseUrl),
+    );
+    store.savePreferences({'ehApiUrl': uri.toString()});
+    _gateway = gateway;
+  });
+
+  /// Checks draft settings without saving preferences or creating a binding.
+  Future<void> testConnection(
+    MetadataProviderId provider, {
+    String? ehApiUrl,
+    String? jmBaseUrl,
+    String? jmCoverBaseUrl,
+  }) async {
+    final eh = MetadataProviders.normalizeEhApiUrl(ehApiUrl ?? this.ehApiUrl);
+    final base = MetadataProviders.normalizeJmOrigin(
+      jmBaseUrl ?? this.jmBaseUrl,
+    );
+    final cover = MetadataProviders.normalizeJmOrigin(
+      jmCoverBaseUrl ?? this.jmCoverBaseUrl,
+    );
+    final dio = _connectionDio ?? createMetadataDio();
+    try {
+      await MetadataProviders(
+        dio: dio,
+        ehApiUri: eh,
+        jmBaseUri: base,
+        jmCoverBaseUri: cover,
+      ).testConnection(provider);
+    } finally {
+      if (_connectionDio == null) dio.close(force: true);
+    }
+  }
 
   String get jmBaseUrl =>
       store.preference('jmBaseUrl') ??
@@ -103,7 +151,7 @@ class MetadataService {
   }) => _serialize(() async {
     final base = MetadataProviders.normalizeJmOrigin(baseUrl);
     final cover = MetadataProviders.normalizeJmOrigin(coverBaseUrl);
-    final gateway = _gatewayFactory(base, cover);
+    final gateway = _configuredGateway(Uri.parse(ehApiUrl), base, cover);
     store.savePreferences({
       'jmBaseUrl': base.toString(),
       'jmCoverBaseUrl': cover.toString(),

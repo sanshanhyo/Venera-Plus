@@ -99,10 +99,12 @@ class MetadataProviderException implements Exception {
 class MetadataProviders implements MetadataGateway {
   MetadataProviders({
     Dio? dio,
+    Uri? ehApiUri,
     Uri? jmBaseUri,
     Uri? jmCoverBaseUri,
     this.requestInterval = const Duration(seconds: 2),
   }) : _dio = dio ?? createMetadataDio(),
+       ehApiUri = normalizeEhApiUrl((ehApiUri ?? defaultEhApiUri).toString()),
        jmBaseUri = _origin(jmBaseUri ?? defaultJmBaseUri),
        jmCoverBaseUri = _origin(jmCoverBaseUri ?? defaultJmCoverBaseUri);
 
@@ -110,7 +112,7 @@ class MetadataProviders implements MetadataGateway {
   static final defaultJmCoverBaseUri = Uri.parse(
     'https://cdn-msp.jmapiproxy1.cc',
   );
-  static final _ehEndpoint = Uri.parse('https://api.e-hentai.org/api.php');
+  static final defaultEhApiUri = Uri.parse('https://api.e-hentai.org/api.php');
   static const _maximumResponseBytes = 4 * 1024 * 1024;
   static final _ehPath = RegExp(r'^/g/([1-9][0-9]*)/([a-fA-F0-9]{10})/?$');
   static final _jmPath = RegExp(r'^/album/([1-9][0-9]*)/?$');
@@ -120,11 +122,27 @@ class MetadataProviders implements MetadataGateway {
   );
 
   final Dio _dio;
+  final Uri ehApiUri;
   final Uri jmBaseUri;
   final Uri jmCoverBaseUri;
   final Duration requestInterval;
   Future<void> _tail = Future<void>.value();
   DateTime? _lastRequestAt;
+
+  static Uri normalizeEhApiUrl(String input) {
+    final value = input.trim();
+    if (value.isEmpty) return defaultEhApiUri;
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !_isHttpsUri(uri) ||
+        _isPrivateHost(uri.host) ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        value.contains('\\')) {
+      throw const FormatException('Use a public HTTPS API URL.');
+    }
+    return uri;
+  }
 
   static Uri normalizeJmOrigin(String input) {
     final uri = Uri.tryParse(input.trim());
@@ -188,7 +206,9 @@ class MetadataProviders implements MetadataGateway {
 
     final uri = Uri.tryParse(value);
     if (uri == null || !_isHttpsUri(uri) || value.contains('\\')) {
-      throw const FormatException('Enter an HTTPS gallery link or a JM ID.');
+      throw const FormatException(
+        'Enter an HTTPS gallery link or a JMComic ID.',
+      );
     }
     final host = uri.host.toLowerCase();
     if (provider != MetadataProviderId.jmcomic &&
@@ -218,7 +238,7 @@ class MetadataProviders implements MetadataGateway {
       }
     }
     throw const FormatException(
-      'Use an E-Hentai gallery link, a JM ID, or the configured JM album URL.',
+      'Use an E-Hentai gallery link, a JMComic ID, or the configured JMComic album URL.',
     );
   }
 
@@ -263,6 +283,52 @@ class MetadataProviders implements MetadataGateway {
       };
     } finally {
       completer.complete();
+    }
+  }
+
+  /// Tests the service endpoint without fetching or binding a comic.
+  Future<void> testConnection(MetadataProviderId provider) async {
+    if (provider == MetadataProviderId.ehentai) {
+      final text = await _requestText(
+        ehApiUri,
+        method: 'POST',
+        data: {'method': 'gdata', 'gidlist': [], 'namespace': 1},
+      );
+      Object? decoded;
+      try {
+        decoded = jsonDecode(text);
+      } on FormatException {
+        throw const MetadataProviderException(
+          'Invalid E-Hentai metadata response.',
+        );
+      }
+      // The empty-list response exercises gdata without retrieving a gallery.
+      if (decoded is! Map ||
+          decoded['error'] != 'gdata request needs a gidlist') {
+        throw const MetadataProviderException(
+          'Invalid E-Hentai metadata response.',
+        );
+      }
+      return;
+    }
+    final text = await _requestText(
+      jmBaseUri.resolve('/'),
+      method: 'GET',
+      referer: jmBaseUri.toString(),
+    );
+    final document = html.parse(text);
+    // A successful status with an empty body or a challenge is not a usable
+    // website connection. This does not promise that album metadata is readable.
+    if (document.body?.text.trim().isEmpty != false ||
+        !RegExp(
+          r'<(?:html|body|head)\b',
+          caseSensitive: false,
+        ).hasMatch(text) ||
+        document.querySelector('#challenge-form, #cf-challenge-running') !=
+            null) {
+      throw const MetadataProviderException(
+        'The metadata source returned an invalid website response.',
+      );
     }
   }
 
@@ -355,7 +421,7 @@ class MetadataProviders implements MetadataGateway {
 
   Future<MetadataResult> _fetchEh(MetadataReference reference) async {
     final text = await _requestText(
-      _ehEndpoint,
+      ehApiUri,
       method: 'POST',
       data: {
         'method': 'gdata',

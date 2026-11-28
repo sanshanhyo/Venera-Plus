@@ -12,6 +12,8 @@ import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_settings_view.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
+import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/settings/data_sync_schedule_fields.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
@@ -88,6 +90,19 @@ class _SourcesAndServicesSettingsState
           },
           actionTitle: 'Set'.tl,
         ).toSliver(),
+        for (final provider in MetadataProviderId.values)
+          CallbackSetting(
+            key: Key('${provider.name}-settings-entry'),
+            title: provider == MetadataProviderId.ehentai
+                ? 'E-Hentai'
+                : 'JMComic',
+            subtitle: 'Metadata connection settings'.tl,
+            callback: () => showPopUpWidget(
+              context,
+              MetadataConnectionSettingsPage(provider: provider),
+            ),
+            actionTitle: 'Set'.tl,
+          ).toSliver(),
       ],
     );
   }

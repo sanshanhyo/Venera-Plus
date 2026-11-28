@@ -11,6 +11,7 @@ import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/local_comics/import_export/comic_export.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
+import 'package:venera_plus/features/metadata/metadata_providers.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
 import 'package:venera_plus/features/metadata/metadata_store.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -594,6 +595,65 @@ void main() {
         );
       }
       expect(Directory(store.coverDirectory).existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'EH API configuration persists, validates and resets to default',
+    () async {
+      await service.configureEh(
+        apiUrl: 'https://metadata.example/custom/api.php',
+      );
+      expect(service.ehApiUrl, 'https://metadata.example/custom/api.php');
+      store.dispose();
+      store = MetadataStore(
+        databasePath: '${App.dataPath}/metadata_overrides.db',
+        coverDirectory: '${App.dataPath}/metadata_covers',
+      );
+      service = makeService(store);
+      expect(service.ehApiUrl, 'https://metadata.example/custom/api.php');
+      await expectLater(
+        service.configureEh(apiUrl: 'https://localhost/api.php'),
+        throwsFormatException,
+      );
+      expect(service.ehApiUrl, 'https://metadata.example/custom/api.php');
+      await service.configureEh(apiUrl: '');
+      expect(service.ehApiUrl, MetadataProviders.defaultEhApiUri.toString());
+    },
+  );
+
+  test(
+    'connection checks use drafts without saving preferences or bindings',
+    () async {
+      final dio = Dio()..httpClientAdapter = adapter;
+      service = MetadataService.withDependencies(
+        gateway: _Gateway(),
+        store: store,
+        connectionDio: dio,
+      );
+      adapter.respond = (_) => ResponseBody.fromString(
+        '{"error":"gdata request needs a gidlist"}',
+        200,
+      );
+      await service.testConnection(
+        MetadataProviderId.ehentai,
+        ehApiUrl: 'https://draft.example/api.php',
+      );
+      expect(adapter.requests.single.uri.host, 'draft.example');
+      expect(store.preference('ehApiUrl'), isNull);
+      expect(service.find('local', '1'), isNull);
+      adapter.respond = (_) => ResponseBody.fromString('denied', 403);
+      await expectLater(
+        service.testConnection(
+          MetadataProviderId.jmcomic,
+          jmBaseUrl: 'https://jm-draft.example',
+          jmCoverBaseUrl: 'https://cover-draft.example',
+        ),
+        throwsA(isA<MetadataProviderException>()),
+      );
+      expect(adapter.requests.last.uri.host, 'jm-draft.example');
+      expect(store.preference('jmBaseUrl'), isNull);
+      expect(store.preference('jmCoverBaseUrl'), isNull);
     },
   );
 

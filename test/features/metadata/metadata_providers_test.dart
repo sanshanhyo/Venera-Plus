@@ -45,6 +45,130 @@ String _jmHtml({String id = '456', String title = 'Travel &amp; Sketches'}) =>
 ''';
 
 void main() {
+  group('service connection checks', () {
+    test(
+      'EH validates the gdata protocol at the configured endpoint',
+      () async {
+        final adapter = _QueueAdapter([
+          _Reply.json({'error': 'gdata request needs a gidlist'}),
+          _Reply.json({
+            'gmetadata': [_ehEntry()],
+          }),
+        ]);
+        final api = MetadataProviders(
+          dio: Dio()..httpClientAdapter = adapter,
+          ehApiUri: Uri.parse('https://metadata.example/api/v1'),
+        );
+        await api.testConnection(MetadataProviderId.ehentai);
+        expect(
+          adapter.requests.single.uri.toString(),
+          'https://metadata.example/api/v1',
+        );
+        expect(adapter.requests.single.method, 'POST');
+        expect(adapter.requests.single.data, {
+          'method': 'gdata',
+          'gidlist': [],
+          'namespace': 1,
+        });
+        final result = await api.fetch(api.parseReference(_ehUrl));
+        expect(result.title, 'Field Notes & Rain');
+        expect(
+          adapter.requests.last.uri.toString(),
+          'https://metadata.example/api/v1',
+        );
+      },
+    );
+
+    test('EH rejects arbitrary JSON, API errors and HTML challenges', () async {
+      for (final reply in [
+        _Reply.json({'ok': true}),
+        _Reply.json({'error': 'service unavailable'}),
+        _Reply.html('<html><body>Verify access</body></html>'),
+      ]) {
+        await expectLater(
+          _with(
+            _QueueAdapter([reply]),
+          ).testConnection(MetadataProviderId.ehentai),
+          throwsA(isA<MetadataProviderException>()),
+        );
+      }
+    });
+
+    test('JMComic tests only the configured homepage', () async {
+      final adapter = _QueueAdapter([
+        _Reply.html(
+          '<!doctype html><html><body><h1>JMComic</h1></body></html>',
+        ),
+      ]);
+      final api = MetadataProviders(
+        dio: Dio()..httpClientAdapter = adapter,
+        jmBaseUri: Uri.parse('https://jm.example'),
+      );
+      await api.testConnection(MetadataProviderId.jmcomic);
+      expect(adapter.requests.single.uri.toString(), 'https://jm.example/');
+      expect(adapter.requests.single.method, 'GET');
+    });
+
+    test(
+      'connection checks preserve HTTP status failures and reject challenges',
+      () async {
+        for (final status in [301, 403, 429, 500]) {
+          await expectLater(
+            _with(
+              _QueueAdapter([_Reply(status, 'error', {})]),
+            ).testConnection(MetadataProviderId.jmcomic),
+            throwsA(
+              isA<MetadataProviderException>().having(
+                (error) => error.statusCode,
+                'status',
+                status,
+              ),
+            ),
+          );
+        }
+        await expectLater(
+          _with(
+            _QueueAdapter([
+              _Reply.html(
+                '<html><body><form id="challenge-form">Verify</form></body></html>',
+              ),
+            ]),
+          ).testConnection(MetadataProviderId.jmcomic),
+          throwsA(isA<MetadataProviderException>()),
+        );
+      },
+    );
+
+    test('EH endpoint validation keeps paths and rejects unsafe addresses', () {
+      expect(
+        MetadataProviders.normalizeEhApiUrl(''),
+        MetadataProviders.defaultEhApiUri,
+      );
+      expect(
+        MetadataProviders.normalizeEhApiUrl(
+          ' https://api.example/v1/api.php ',
+        ).path,
+        '/v1/api.php',
+      );
+      for (final url in [
+        'http://api.example/api.php',
+        'https://localhost/api.php',
+        'https://127.0.0.1/api.php',
+        'https://[::1]/api.php',
+        'https://user:password@api.example/api.php',
+        'https://api.example:8443/api.php',
+        'https://api.example/api.php#fragment',
+        'https://api.example/api.php?secret=1',
+      ]) {
+        expect(
+          () => MetadataProviders.normalizeEhApiUrl(url),
+          throwsFormatException,
+          reason: url,
+        );
+      }
+    });
+  });
+
   group('explicit metadata references', () {
     final api = MetadataProviders(dio: Dio(), requestInterval: Duration.zero);
 
