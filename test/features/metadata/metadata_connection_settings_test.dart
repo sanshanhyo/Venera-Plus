@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/features/metadata/metadata_service.dart';
@@ -84,26 +85,56 @@ void main() {
     },
   );
 
-  testWidgets('removing a plugin delegates only its installation', (
-    tester,
-  ) async {
-    final service = _Service();
-    var changes = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MetadataConnectionSettingsPage(
-          provider: MetadataProviderId.ehentai,
-          service: service,
-          onChanged: () => changes++,
+  testWidgets(
+    'removing a plugin closes its root popup and preserves the underlying page',
+    (tester) async {
+      final service = _Service();
+      var changes = 0;
+      var taps = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  TextButton(
+                    key: const Key('open-plugin'),
+                    onPressed: () => showPopUpWidget(
+                      context,
+                      MetadataConnectionSettingsPage(
+                        provider: MetadataProviderId.ehentai,
+                        service: service,
+                        onChanged: () => changes++,
+                      ),
+                    ),
+                    child: const Text('Open plugin'),
+                  ),
+                  TextButton(
+                    key: const Key('underlying-action'),
+                    onPressed: () => taps++,
+                    child: const Text('Underlying page'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await _tap(tester, 'metadata-service-uninstall-module');
-    expect(changes, 0);
-    expect(service.removed, [MetadataProviderId.ehentai]);
-    expect(service.saves, 0);
-  });
+      );
+      await tester.tap(find.byKey(const Key('open-plugin')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PopupIndicatorWidget), findsOneWidget);
+      await _tap(tester, 'metadata-service-uninstall-module');
+      expect(find.byType(MetadataConnectionSettingsPage), findsNothing);
+      expect(find.byType(PopupIndicatorWidget), findsNothing);
+      expect(find.byType(AnimatedModalBarrier), findsNothing);
+      await tester.tap(find.byKey(const Key('underlying-action')));
+      await tester.pump();
+      expect(taps, 1);
+      expect(changes, 0);
+      expect(service.removed, [MetadataProviderId.ehentai]);
+      expect(service.saves, 0);
+    },
+  );
 
   testWidgets('test failure is visible and pending tests disable edits', (
     tester,

@@ -72,7 +72,7 @@ class _MetadataConnectionSettingsPageState
     try {
       if (uninstall) {
         await _service.uninstallModule(widget.provider);
-        if (mounted) Navigator.of(context).pop();
+        if (mounted) Navigator.of(context, rootNavigator: true).pop();
         return;
       } else if (update) {
         await _service.updateModule(widget.provider);

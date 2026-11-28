@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/features/metadata/metadata_panel.dart';
 import 'package:venera_plus/features/metadata/metadata_connection_settings.dart';
@@ -179,6 +180,8 @@ void main() {
       await _tap(tester, 'metadata-connection-settings');
       await _tap(tester, 'metadata-service-uninstall-module');
       expect(find.byType(MetadataConnectionSettingsPage), findsNothing);
+      expect(find.byType(PopupIndicatorWidget), findsNothing);
+      expect(find.byType(AnimatedModalBarrier), findsNothing);
       expect(find.text('Test comic'), findsOneWidget);
       expect(find.text('Test artist'), findsOneWidget);
       expect(find.text('adventure, color'), findsOneWidget);
