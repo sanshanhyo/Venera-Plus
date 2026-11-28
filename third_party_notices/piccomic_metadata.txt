@@ -1,0 +1,29 @@
+The PicComic single-comic request protocol and configurable HMAC signing in
+lib/features/metadata/metadata_providers.dart follow pica-go at commit
+2c208674152c3031862a6dd0b8b99bb45835f950:
+https://github.com/niuhuan/pica-go/tree/2c208674152c3031862a6dd0b8b99bb45835f950
+
+All application keys, signing keys and user tokens are supplied through local
+configuration. This implementation includes no credentials from pica-go.
+
+MIT License
+
+Copyright (c) 2021-2021 niuhuan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

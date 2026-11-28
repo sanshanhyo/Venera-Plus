@@ -37,10 +37,12 @@ class MetadataService {
     required this.store,
     Dio? coverDio,
     Dio? connectionDio,
+    Dio? providerDio,
     MetadataGateway Function(Uri, Uri)? gatewayFactory,
   }) : _gateway = gateway,
        _coverDio = coverDio ?? createMetadataDio(),
        _connectionDio = connectionDio,
+       _providerDio = providerDio,
        _gatewayFactory = gatewayFactory;
 
   static MetadataService? _instance;
@@ -67,6 +69,7 @@ class MetadataService {
           ehApiUri: eh == null ? null : Uri.tryParse(eh),
           jmBaseUri: base == null ? null : Uri.tryParse(base),
           jmCoverBaseUri: cover == null ? null : Uri.tryParse(cover),
+          picComicCredentials: _storedPicComicCredentials(store),
         ),
         store: store,
       );
@@ -79,6 +82,7 @@ class MetadataService {
   final Dio _coverDio;
   final MetadataGateway Function(Uri, Uri)? _gatewayFactory;
   final Dio? _connectionDio;
+  final Dio? _providerDio;
   Future<void> _writes = Future<void>.value();
   int _coverSequence = 0;
 
@@ -91,20 +95,74 @@ class MetadataService {
   ComicDetails applyDetails(ComicDetails details) =>
       store.applyDetails(details);
 
-  bool get picComicSourceAvailable {
-    final gateway = _gateway;
-    if (gateway is MetadataProviders) return gateway.picComicSourceAvailable;
-    final source = ComicSource.find('picacg');
-    return source?.key == 'picacg' && source?.loadComicInfo != null;
-  }
+  static PicComicCredentials _storedPicComicCredentials(MetadataStore store) =>
+      PicComicCredentials(
+        apiKey: store.preference('picComicApiKey') ?? '',
+        signingKey: store.preference('picComicSigningKey') ?? '',
+        userToken: store.preference('picComicUserToken') ?? '',
+      );
+
+  PicComicCredentials get picComicCredentials =>
+      _storedPicComicCredentials(store);
 
   String get ehApiUrl =>
       store.preference('ehApiUrl') ??
       MetadataProviders.defaultEhApiUri.toString();
 
-  MetadataGateway _configuredGateway(Uri eh, Uri base, Uri cover) =>
+  MetadataGateway _configuredGateway(
+    Uri eh,
+    Uri base,
+    Uri cover, {
+    PicComicCredentials? picComicCredentials,
+  }) =>
       _gatewayFactory?.call(base, cover) ??
-      MetadataProviders(ehApiUri: eh, jmBaseUri: base, jmCoverBaseUri: cover);
+      MetadataProviders(
+        dio: _providerDio,
+        ehApiUri: eh,
+        jmBaseUri: base,
+        jmCoverBaseUri: cover,
+        picComicCredentials: picComicCredentials ?? this.picComicCredentials,
+      );
+
+  Future<void> configurePicComic(PicComicCredentials credentials) =>
+      _serialize(() async {
+        credentials.validate(allowEmpty: true);
+        final gateway = _configuredGateway(
+          Uri.parse(ehApiUrl),
+          Uri.parse(jmBaseUrl),
+          Uri.parse(jmCoverBaseUrl),
+          picComicCredentials: credentials,
+        );
+        store.savePreferences({
+          'picComicApiKey': credentials.apiKey,
+          'picComicSigningKey': credentials.signingKey,
+          'picComicUserToken': credentials.userToken,
+        });
+        _gateway = gateway;
+      });
+
+  /// Returns a token-filled draft. Only [configurePicComic] saves credentials.
+  Future<PicComicCredentials> loginPicComic({
+    required String account,
+    required String password,
+    required PicComicCredentials credentials,
+  }) async {
+    credentials.validateApplication();
+    final dio = _connectionDio ?? createMetadataDio();
+    try {
+      final token = await MetadataProviders(
+        dio: dio,
+        picComicCredentials: credentials,
+      ).loginPicComic(account: account, password: password);
+      return PicComicCredentials(
+        apiKey: credentials.apiKey,
+        signingKey: credentials.signingKey,
+        userToken: token,
+      );
+    } finally {
+      if (_connectionDio == null) dio.close(force: true);
+    }
+  }
 
   Future<void> configureEh({String? apiUrl}) => _serialize(() async {
     final uri = MetadataProviders.normalizeEhApiUrl(apiUrl ?? '');
@@ -124,9 +182,20 @@ class MetadataService {
     String? jmBaseUrl,
     String? jmCoverBaseUrl,
     String? picComicReference,
+    PicComicCredentials? picComicCredentials,
   }) async {
     if (provider == MetadataProviderId.piccomic) {
-      await fetch(picComicReference ?? '', provider: provider);
+      final credentials = picComicCredentials ?? this.picComicCredentials;
+      credentials.validate();
+      final dio = _connectionDio ?? createMetadataDio();
+      try {
+        await MetadataProviders(
+          dio: dio,
+          picComicCredentials: credentials,
+        ).testConnection(provider, picComicReference: picComicReference);
+      } finally {
+        if (_connectionDio == null) dio.close(force: true);
+      }
       return;
     }
     final eh = MetadataProviders.normalizeEhApiUrl(ehApiUrl ?? this.ehApiUrl);

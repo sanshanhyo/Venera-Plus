@@ -229,7 +229,9 @@ Cover caching has its own setting. When disabled, the cover is shown without kee
 
 Sources: [E-Hentai API](https://ehwiki.org/wiki/API), [JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python).
 
-PicComic accepts a 24-character hexadecimal comic ID, `pika://comic/<id>/`, or `https://pika/comic/<id>/`. Install **Picacg** from the [Venera source repository](https://github.com/Venera-Works/venera-configs) under Content sources and sign in to that source first. PicComic reuses its account and detail-loading capability. Under **Sources and services → PicComic**, enter a share link or ID to test reading without saving a comic binding. Use **Complete information → PicComic** on a local or cloud comic to preview and save the result. Source availability indicates that the extension is installed; a successful reading test also requires a working account and connection.
+PicComic accepts a 24-character hexadecimal comic ID, `pika://comic/<id>/`, or `https://pika/comic/<id>/`. Under **Sources and services → PicComic**, enter your API Key, signing key, and user token, or enter the API Key and signing key and select **Login to fill user token**. Sign in with your account and password to fill the token, then select **Save**. The account and password are used only for this login and are not saved. Individual comics use the saved credentials for **Complete information**. To remove credentials, clear all three fields and save. Credentials are stored in the local metadata database without encryption. Ordinary `.venera` exports do not include this database.
+
+**Test reading** uses the current credentials and share reference to request one comic's title, author, tags, and cover. Testing does not save credentials or a comic binding. **Complete information → PicComic** on a local or cloud comic supports previewing, saving, removing the binding, and caching the cover. The request protocol follows [pica-go](https://github.com/niuhuan/pica-go). The implementation has been validated with mock responses; live access still requires usable authorization and network connectivity.
 
 ### Metadata-Marked Nested Layout
 

@@ -210,7 +210,9 @@ Bangumi 绑定按漫画库及漫画身份隔离。新建漫画库使用独立的
 
 数据来源：[E-Hentai API](https://ehwiki.org/wiki/API)、[JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)。
 
-PicComic 支持 24 位十六进制漫画编号、`pika://comic/<id>/` 或 `https://pika/comic/<id>/`。请先在内容来源中从 [Venera 配套源仓库](https://github.com/Venera-Works/venera-configs) 安装 **Picacg** 并登录。PicComic 会复用该来源的账号和详情读取能力。在「来源和服务 → PicComic」输入分享链接或编号可以测试读取，测试不会保存漫画绑定。单本本地或云端漫画的「补全信息 → PicComic」可预览并保存结果。来源已就绪表示扩展可用，成功读取还取决于账号和网络。
+PicComic 支持 24 位十六进制漫画编号、`pika://comic/<id>/` 或 `https://pika/comic/<id>/`。在「来源和服务 → PicComic」填写 API Key、签名密钥和用户令牌，也可以先填写 API Key 和签名密钥，再点击「登录并填入用户令牌」，通过账号和密码获取用户令牌。登录成功只填入令牌，点击「保存」后，单本「补全信息」即可使用这些凭据。账号和密码仅用于本次登录，不会保存。三个字段全部留空并保存可清除凭据。凭据保存在本机未加密的元数据数据库中，普通 `.venera` 导出不包含该数据库。
+
+「测试读取」使用当前填写的凭据和分享链接，只请求单本详情，读取标题、作者、标签和封面，测试不会保存凭据或漫画绑定。单本本地或云端漫画的「补全信息 → PicComic」可预览、保存和移除绑定，也可缓存封面。接口请求方式参考 [pica-go](https://github.com/niuhuan/pica-go)。本实现已使用模拟响应验证，实际访问仍需可用授权和网络。
 
 ### 元数据标记的分层目录模式
 

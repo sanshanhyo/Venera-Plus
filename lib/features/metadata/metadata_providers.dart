@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
-import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/features/metadata/metadata_models.dart';
 import 'package:venera_plus/network/proxy.dart';
 
@@ -103,19 +104,23 @@ class MetadataProviders implements MetadataGateway {
     Uri? ehApiUri,
     Uri? jmBaseUri,
     Uri? jmCoverBaseUri,
-    ComicSourceResolver? picComicSourceResolver,
+    this.picComicCredentials = const PicComicCredentials.empty(),
+    DateTime Function()? picComicClock,
+    String Function()? picComicNonce,
     this.requestInterval = const Duration(seconds: 2),
   }) : _dio = dio ?? createMetadataDio(),
        ehApiUri = normalizeEhApiUrl((ehApiUri ?? defaultEhApiUri).toString()),
        jmBaseUri = _origin(jmBaseUri ?? defaultJmBaseUri),
        jmCoverBaseUri = _origin(jmCoverBaseUri ?? defaultJmCoverBaseUri),
-       _picComicSourceResolver = picComicSourceResolver ?? ComicSource.find;
+       _picComicClock = picComicClock ?? DateTime.now,
+       _picComicNonce = picComicNonce ?? _newPicComicNonce;
 
   static final defaultJmBaseUri = Uri.parse('https://18comic.vip');
   static final defaultJmCoverBaseUri = Uri.parse(
     'https://cdn-msp.jmapiproxy1.cc',
   );
   static final defaultEhApiUri = Uri.parse('https://api.e-hentai.org/api.php');
+  static final _picComicApiUri = Uri.parse('https://picaapi.picacomic.com/');
   static const _maximumResponseBytes = 4 * 1024 * 1024;
   static final _ehPath = RegExp(r'^/g/([1-9][0-9]*)/([a-fA-F0-9]{10})/?$');
   static final _jmPath = RegExp(r'^/album/([1-9][0-9]*)/?$');
@@ -135,15 +140,15 @@ class MetadataProviders implements MetadataGateway {
   final Uri ehApiUri;
   final Uri jmBaseUri;
   final Uri jmCoverBaseUri;
-  final ComicSourceResolver _picComicSourceResolver;
+  final PicComicCredentials picComicCredentials;
+  final DateTime Function() _picComicClock;
+  final String Function() _picComicNonce;
+  final String _picComicAppUuid = const Uuid().v4();
   final Duration requestInterval;
   Future<void> _tail = Future<void>.value();
   DateTime? _lastRequestAt;
 
-  bool get picComicSourceAvailable {
-    final source = _picComicSourceResolver('picacg');
-    return source?.key == 'picacg' && source?.loadComicInfo != null;
-  }
+  static String _newPicComicNonce() => const Uuid().v4().replaceAll('-', '');
 
   static Uri normalizeEhApiUrl(String input) {
     final value = input.trim();
@@ -305,8 +310,8 @@ class MetadataProviders implements MetadataGateway {
     );
   }
 
-  /// Picacg supplies the CDN hostname in its comic details. Its public thumbnail
-  /// route needs no account credentials; keep it on HTTPS and within /static/.
+  /// The single-comic response supplies a public CDN address. Download it
+  /// separately from the authenticated API, on HTTPS and within /static/.
   static bool isAllowedPicComicCoverUri(Uri uri) {
     if (!_isHttpsUri(uri) ||
         _isPrivateHost(uri.host) ||
@@ -381,7 +386,7 @@ class MetadataProviders implements MetadataGateway {
   }
 
   /// Checks service access without creating or changing a metadata binding.
-  /// PicComic uses a supplied comic reference through the installed source.
+  /// PicComic uses a supplied comic reference and its configured credentials.
   Future<void> testConnection(
     MetadataProviderId provider, {
     String? picComicReference,
@@ -438,74 +443,209 @@ class MetadataProviders implements MetadataGateway {
     }
   }
 
-  Future<MetadataResult> _fetchPicComic(MetadataReference reference) async {
-    final source = _picComicSourceResolver('picacg');
-    if (source?.key != 'picacg' || source?.loadComicInfo == null) {
+  Map<String, String> _picComicHeaders(
+    Uri uri, {
+    required String method,
+    bool includeAuthorization = true,
+  }) {
+    final timestamp = (_picComicClock().millisecondsSinceEpoch ~/ 1000)
+        .toString();
+    final nonce = _picComicNonce();
+    if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(nonce)) {
       throw const MetadataProviderException(
-        'Install the Picacg comic source before using PicComic metadata.',
+        'Unable to prepare the PicComic request.',
       );
     }
-    if (!source!.isLogged) {
-      throw const MetadataProviderException(
-        'Sign in to the Picacg comic source before using PicComic metadata.',
-      );
+    // The protocol is documented against pica-go; all credential material is
+    // supplied by the user. See third_party_notices/piccomic_metadata.txt.
+    final message =
+        '${uri.path.substring(1)}$timestamp$nonce$method${picComicCredentials.apiKey}'
+            .toLowerCase();
+    final signature = Hmac(
+      sha256,
+      utf8.encode(picComicCredentials.signingKey),
+    ).convert(utf8.encode(message)).toString();
+    return {
+      'Accept': 'application/vnd.picacomic.com.v1+json',
+      'api-key': picComicCredentials.apiKey,
+      if (includeAuthorization) 'authorization': picComicCredentials.userToken,
+      'time': timestamp,
+      'nonce': nonce,
+      'signature': signature,
+      'app-channel': '2',
+      'app-version': '2.2.1.2.3.3',
+      'app-uuid': _picComicAppUuid,
+      'app-platform': 'android',
+      'app-build-version': '44',
+      'Content-Type': 'application/json; charset=UTF-8',
+      'User-Agent': 'okhttp/3.8.1',
+      'image-quality': 'original',
+    };
+  }
+
+  /// Exchanges an account and password for a user token without saving them.
+  Future<String> loginPicComic({
+    required String account,
+    required String password,
+  }) async {
+    picComicCredentials.validateApplication();
+    final email = account.trim();
+    if (email.isEmpty || password.isEmpty) {
+      throw const FormatException('Enter your PicComic account and password.');
     }
-    final ComicDetails details;
+    final uri = _picComicApiUri.resolve('auth/sign-in');
+    final String text;
     try {
-      // Direct source details intentionally avoid reading-cache metadata
-      // overlays and reuse the source's own authorised account and transport.
-      final response = await source.loadComicInfo!(reference.id).timeout(
-        const Duration(seconds: 20),
+      text = await _requestText(
+        uri,
+        method: 'POST',
+        data: {'email': email, 'password': password},
+        headers: _picComicHeaders(
+          uri,
+          method: 'POST',
+          includeAuthorization: false,
+        ),
       );
-      final loaded = response.dataOrNull;
-      if (response.error || loaded == null) {
-        throw const MetadataProviderException(
-          'PicComic could not read this comic. Check the source account and link.',
+    } on MetadataProviderException catch (error) {
+      if (const {400, 401, 403}.contains(error.statusCode)) {
+        throw MetadataProviderException(
+          'PicComic login failed. Check your account and application credentials.',
+          statusCode: error.statusCode,
         );
       }
-      details = loaded;
-    } on TimeoutException {
-      throw const MetadataProviderException('The metadata request timed out.');
+      rethrow;
     } catch (_) {
-      // Source errors may include credentials or request headers. Keep them out
-      // of this panel and its persisted metadata.
       throw const MetadataProviderException(
-        'PicComic could not read this comic. Check the source account and link.',
+        'Unable to connect to the metadata source.',
       );
     }
-    if (details.sourceKey != 'picacg' ||
-        details.comicId.toLowerCase() != reference.id) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw const MetadataProviderException('Invalid PicComic login response.');
+    }
+    if (decoded is! Map) {
+      throw const MetadataProviderException('Invalid PicComic login response.');
+    }
+    if (decoded['code'] != 200) {
+      // Login responses must not reflect account details into error messages.
       throw const MetadataProviderException(
-        'PicComic returned an unexpected comic.',
+        'PicComic login failed. Check your account and application credentials.',
       );
     }
-    final title = _normalizedText(details.title);
+    final data = decoded['data'];
+    final token = data is Map ? data['token'] : null;
+    if (token is! String) {
+      throw const MetadataProviderException('Invalid PicComic login response.');
+    }
+    try {
+      PicComicCredentials(
+        apiKey: picComicCredentials.apiKey,
+        signingKey: picComicCredentials.signingKey,
+        userToken: token,
+      ).validate();
+    } on FormatException {
+      throw const MetadataProviderException('Invalid PicComic login response.');
+    }
+    return token;
+  }
+
+  Future<MetadataResult> _fetchPicComic(MetadataReference reference) async {
+    picComicCredentials.validate();
+    final uri = _picComicApiUri.resolve('comics/${reference.id}');
+    final String text;
+    try {
+      text = await _requestText(
+        uri,
+        method: 'GET',
+        headers: _picComicHeaders(uri, method: 'GET'),
+      );
+    } on MetadataProviderException catch (error) {
+      if (error.statusCode == 401 || error.statusCode == 403) {
+        throw MetadataProviderException(
+          'PicComic authorization failed. Check the API key, signing key and user token.',
+          statusCode: error.statusCode,
+        );
+      }
+      rethrow;
+    } catch (_) {
+      throw const MetadataProviderException(
+        'Unable to connect to the metadata source.',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      throw const MetadataProviderException(
+        'Invalid PicComic metadata response.',
+      );
+    }
+    if (decoded is! Map) {
+      throw const MetadataProviderException(
+        'Invalid PicComic metadata response.',
+      );
+    }
+    if (decoded['code'] != 200) {
+      if (decoded['code'] == 401 || decoded['code'] == 403) {
+        throw const MetadataProviderException(
+          'PicComic authorization failed. Check the API key, signing key and user token.',
+        );
+      }
+      // Server error messages can include reflected headers or credentials.
+      throw const MetadataProviderException('PicComic returned an error.');
+    }
+    final data = decoded['data'];
+    final comic = data is Map ? data['comic'] : null;
+    if (comic is! Map ||
+        comic['_id'] is! String ||
+        (comic['_id'] as String).toLowerCase() != reference.id ||
+        comic['title'] is! String ||
+        (comic['author'] != null && comic['author'] is! String) ||
+        comic['tags'] is! List ||
+        (comic['tags'] as List).any((tag) => tag is! String)) {
+      throw const MetadataProviderException(
+        'Invalid PicComic metadata response.',
+      );
+    }
+    final title = _normalizedText(comic['title'] as String);
     if (title.isEmpty) {
       throw const MetadataProviderException(
         'PicComic returned no comic title.',
       );
     }
+    final author = _normalizedText(comic['author'] as String? ?? '');
     final tags = <String, List<String>>{};
-    for (final entry in details.tags.entries) {
-      final namespace = switch (entry.key.trim().toLowerCase()) {
-        'author' => 'author',
-        'chinese team' => 'group',
-        'categories' => 'category',
-        'tags' => 'tags',
-        _ => entry.key.trim(),
-      };
-      for (final value in entry.value) {
-        _addTag(tags, namespace, _normalizedText(value));
-      }
+    for (final tag in comic['tags'] as List) {
+      _addTag(tags, 'tags', _normalizedText(tag as String));
     }
     return MetadataResult(
       reference: reference,
       title: title,
-      authors: tags['author'] ?? const [],
+      authors: [if (author.isNotEmpty) author],
       tags: tags,
-      description: details.description?.trim() ?? '',
-      coverUrl: _validatedCover(reference.provider, details.cover),
-      pageCount: _positiveInt(details.maxPage),
+      coverUrl: _picComicCover(comic['thumb']),
+    );
+  }
+
+  String? _picComicCover(Object? thumb) {
+    if (thumb is! Map ||
+        thumb['fileServer'] is! String ||
+        thumb['path'] is! String) {
+      return null;
+    }
+    final server = Uri.tryParse((thumb['fileServer'] as String).trim());
+    if (server == null ||
+        !_isHttpsUri(server) ||
+        (server.path.isNotEmpty && server.path != '/') ||
+        server.hasQuery ||
+        server.hasFragment) {
+      return null;
+    }
+    return _validatedCover(
+      MetadataProviderId.piccomic,
+      '${server.origin}/static/${thumb['path']}',
     );
   }
 
@@ -514,6 +654,7 @@ class MetadataProviders implements MetadataGateway {
     required String method,
     Object? data,
     String? referer,
+    Map<String, String>? headers,
   }) async {
     final token = CancelToken();
     try {
@@ -534,6 +675,7 @@ class MetadataProviders implements MetadataGateway {
             'User-Agent': 'Venera-Plus metadata',
             if (method == 'POST') 'Content-Type': 'application/json',
             'Referer': ?referer,
+            ...?headers,
           },
         ),
       );
@@ -586,7 +728,13 @@ class MetadataProviders implements MetadataGateway {
       }
     } on DioException catch (error) {
       final cause = error.error;
-      if (cause is MetadataProviderException) throw cause;
+      if (cause is MetadataProviderException &&
+          cause.message ==
+              'Metadata requests require an HTTP proxy with a host and port.') {
+        throw const MetadataProviderException(
+          'Metadata requests require an HTTP proxy with a host and port.',
+        );
+      }
       throw MetadataProviderException(switch (error.type) {
         DioExceptionType.connectionTimeout ||
         DioExceptionType.sendTimeout ||

@@ -12,6 +12,64 @@ enum MetadataProviderId {
   };
 }
 
+/// Application and user credentials are kept separately from comic bindings.
+class PicComicCredentials {
+  const PicComicCredentials({
+    required this.apiKey,
+    required this.signingKey,
+    required this.userToken,
+  });
+
+  const PicComicCredentials.empty()
+    : apiKey = '',
+      signingKey = '',
+      userToken = '';
+
+  final String apiKey;
+  final String signingKey;
+  final String userToken;
+
+  bool get isEmpty => apiKey.isEmpty && signingKey.isEmpty && userToken.isEmpty;
+
+  bool get isComplete =>
+      apiKey.isNotEmpty && signingKey.isNotEmpty && userToken.isNotEmpty;
+
+  void validateApplication() {
+    if (apiKey.isEmpty || signingKey.isEmpty) {
+      throw const FormatException(
+        'Provide the PicComic API key and signing key.',
+      );
+    }
+    if (!_headerValue.hasMatch(apiKey) ||
+        signingKey.trim().isEmpty ||
+        signingKey.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+      throw const FormatException(
+        'PicComic credentials contain invalid characters.',
+      );
+    }
+  }
+
+  static final _headerValue = RegExp(r'^[\x21-\x7e]+$');
+
+  void validate({bool allowEmpty = false}) {
+    if (allowEmpty && isEmpty) return;
+    if (!isComplete) {
+      throw const FormatException(
+        'Provide the PicComic API key, signing key and user token.',
+      );
+    }
+    validateApplication();
+    if (!_headerValue.hasMatch(userToken)) {
+      throw const FormatException(
+        'PicComic credentials contain invalid characters.',
+      );
+    }
+  }
+
+  @override
+  String toString() => 'PicComicCredentials(redacted)';
+}
+
 class MetadataReference {
   const MetadataReference({
     required this.provider,
