@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -271,7 +272,13 @@ class RemoteStorageAccounts with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<StorageAccount> save(StorageAccount value) async {
+  Future<StorageAccount> save(StorageAccount value) {
+    if (value.backend != StorageBackend.openlist) return _save(value);
+    final account = value.id.isEmpty ? value.copyWith(id: _uuid.v4()) : value;
+    return _serializeNativeWrite(account.id, () => _save(account));
+  }
+
+  Future<StorageAccount> _save(StorageAccount value) async {
     value = value.copyWith(name: value.name.trim());
     if (isNameInUse(value.name, excludingId: value.id)) {
       throw ArgumentError('An account with this name already exists.');
@@ -328,6 +335,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         );
       }
     }
+    account = _with115OpenDefaults(account);
     if (previous != null &&
         (previous.driver != account.driver ||
             previous.backend != account.backend ||
@@ -346,7 +354,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       try {
         if (initializationError != null) throw initializationError;
         if (_pendingNativeAccounts.containsKey(account.id)) {
-          await _registerPendingNativeAccount(rpc, account.id);
+          await _applyPendingNativeAccount(rpc, account.id);
         } else {
           await _saveNativeAccount(rpc, account);
         }
@@ -647,6 +655,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     OpenListRpcClient rpc,
     StorageAccount account,
   ) async {
+    account = _with115OpenDefaults(account);
     _throwRpcError(
       await rpc.invoke('saveAccount', {
         'id': account.id,
@@ -661,16 +670,104 @@ class RemoteStorageAccounts with ChangeNotifier {
   Future<void> _ensureAccountInitialized(String id) async {
     await ensureInitialized();
     final rpc = _openListRpc;
-    if (rpc != null && _pendingNativeAccounts.containsKey(id)) {
-      await _registerPendingNativeAccount(rpc, id);
+    if (rpc == null) return;
+    while (true) {
+      final writing = _pendingNativeWrites[id];
+      if (writing != null) await writing;
+      if (_pendingNativeAccounts.containsKey(id)) {
+        await _registerPendingNativeAccount(rpc, id);
+      }
+      await _ensure115OpenDefaults(rpc, id);
+      if (account(id) == null ||
+          (!_pendingNativeAccounts.containsKey(id) &&
+              _pendingNativeWrites[id] == null)) {
+        return;
+      }
     }
   }
 
-  Future<void> _registerPendingNativeAccount(OpenListRpcClient rpc, String id) {
-    return _pendingNativeWrites[id] ??= _applyPendingNativeAccount(rpc, id)
-        .whenComplete(() {
+  Future<void> _ensure115OpenDefaults(OpenListRpcClient rpc, String id) async {
+    final value = account(id);
+    if (value == null || identical(_with115OpenDefaults(value), value)) return;
+    await _serializeNativeWrite(id, () => _apply115OpenDefaults(rpc, id));
+  }
+
+  Future<void> _apply115OpenDefaults(OpenListRpcClient rpc, String id) async {
+    while (true) {
+      final value = account(id);
+      if (value == null || identical(_with115OpenDefaults(value), value)) {
+        return;
+      }
+      if (_pendingNativeAccounts.containsKey(id)) return;
+      final additions = await _readNativeAdditions();
+      var current = account(id);
+      if (current == null) return;
+      if (!_sameAccountConfiguration(current, value)) continue;
+      if (_pendingNativeAccounts.containsKey(id)) return;
+
+      // The native driver may have refreshed opaque tokens since Dart last
+      // saved its settings. Change only pagination/rate fields in that latest
+      // complete addition, keeping the account and all its references intact.
+      final latest = additions?[id];
+      if (latest == null) {
+        throw const RemoteStorageException(
+          'Unable to read the current cloud account configuration',
+        );
+      }
+      final registered = _with115OpenDefaults(
+        current.copyWith(authorization: latest),
+      );
+      if (jsonEncode(registered.authorization) != jsonEncode(latest)) {
+        await _saveNativeAccount(rpc, registered);
+      }
+      final saved = (await _readNativeAdditions())?[id];
+      current = account(id);
+      if (current == null) return;
+      if (!_sameAccountConfiguration(current, value)) continue;
+      if (_pendingNativeAccounts.containsKey(id)) return;
+      final updated = _with115OpenDefaults(
+        current.copyWith(authorization: saved ?? registered.authorization),
+      );
+      if (jsonEncode(updated.authorization) !=
+          jsonEncode(current.authorization)) {
+        appdata.settings[remoteStorageAccountsSetting] = [
+          for (final item in accounts)
+            (item.id == id ? updated : item).toJson(),
+        ];
+        await appdata.saveData(false);
+      }
+      return;
+    }
+  }
+
+  Future<void> _registerPendingNativeAccount(
+    OpenListRpcClient rpc,
+    String id,
+  ) async {
+    while (_pendingNativeAccounts.containsKey(id) && account(id) != null) {
+      await _serializeNativeWrite(
+        id,
+        () => _applyPendingNativeAccount(rpc, id),
+      );
+    }
+  }
+
+  Future<T> _serializeNativeWrite<T>(String id, Future<T> Function() action) {
+    final previous = _pendingNativeWrites[id] ?? Future<void>.value();
+    final result = previous.then((_) => action());
+    final settled = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    _pendingNativeWrites[id] = settled;
+    unawaited(
+      settled.then((_) {
+        if (identical(_pendingNativeWrites[id], settled)) {
           _pendingNativeWrites.remove(id);
-        });
+        }
+      }),
+    );
+    return result;
   }
 
   Future<void> _applyPendingNativeAccount(
@@ -716,9 +813,8 @@ class RemoteStorageAccounts with ChangeNotifier {
               jsonEncode(value.authorization)) {
         continue;
       }
-      final updated = applyNativeAuthorization(
-        current,
-        addition ?? registered.authorization,
+      final updated = _with115OpenDefaults(
+        applyNativeAuthorization(current, addition ?? registered.authorization),
       );
       appdata.settings[remoteStorageAccountsSetting] = [
         for (final item in accounts) (item.id == id ? updated : item).toJson(),
@@ -738,6 +834,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     final incoming = raw
         .whereType<Map>()
         .map((item) => StorageAccount.fromJson(item))
+        .map(_with115OpenDefaults)
         .where((item) => item.isConfigured)
         .toList();
     final local = localBeforeImport ?? accounts;
@@ -970,6 +1067,54 @@ bool _hasActualAuthorization(Map<String, dynamic> value) {
     if ((value[key] as String? ?? '').isNotEmpty) return true;
   }
   return false;
+}
+
+bool _sameAccountConfiguration(StorageAccount left, StorageAccount right) =>
+    left.id == right.id &&
+    left.backend == right.backend &&
+    left.driver == right.driver &&
+    left.name == right.name &&
+    jsonEncode(left.authorization) == jsonEncode(right.authorization);
+
+StorageAccount _with115OpenDefaults(StorageAccount account) {
+  if (account.backend != StorageBackend.openlist ||
+      account.driver != '115 Open') {
+    return account;
+  }
+  final addition = account.authorization;
+  final pageSize = _positiveOpenListNumber(
+    addition['page_size'],
+    integer: true,
+  );
+  final limitRate = _positiveOpenListNumber(addition['limit_rate']);
+  final legacyDefaults =
+      (pageSize == null || pageSize == 200) &&
+      (limitRate == null || limitRate == 1);
+  final updatePageSize = pageSize == null || legacyDefaults;
+  final updateLimitRate = limitRate == null || legacyDefaults;
+  if (!updatePageSize && !updateLimitRate) return account;
+  return account.copyWith(
+    authorization: {
+      ...addition,
+      if (updatePageSize) 'page_size': 500,
+      if (updateLimitRate) 'limit_rate': 1,
+    },
+  );
+}
+
+num? _positiveOpenListNumber(Object? value, {bool integer = false}) {
+  final parsed = value is num
+      ? value
+      : value is String
+      ? num.tryParse(value.trim())
+      : null;
+  if (parsed == null ||
+      !parsed.isFinite ||
+      parsed <= 0 ||
+      (integer && parsed != parsed.truncateToDouble())) {
+    return null;
+  }
+  return parsed;
 }
 
 StorageAccount applyNativeAuthorization(
