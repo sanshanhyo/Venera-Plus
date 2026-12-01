@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
@@ -11,6 +12,7 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/volume_navigation.dart';
 
 import 'cloud_home_controller.dart';
+import 'cloud_home_preferences.dart';
 import 'cloud_home_settings_view.dart';
 
 /// A screenful of direct remote entries. Data preloading and presentation pages
@@ -33,8 +35,12 @@ class CloudHomeView extends StatefulWidget {
 
 class _CloudHomeViewState extends State<CloudHomeView> {
   final _anchors = <String, int>{};
+  final _waterfallScroll = ScrollController();
+  int _waterfallColumns = 1;
+  double _waterfallRowExtent = 1;
+  int _waterfallCapacity = 1;
   String? _bindingKey;
-  String? _preloadKey;
+  List<Object?>? _preloadKey;
   int _capacity = 1;
   bool _navigating = false;
   bool _turning = false;
@@ -42,6 +48,38 @@ class _CloudHomeViewState extends State<CloudHomeView> {
 
   CloudHomeController get _controller => widget.controller;
   int get _anchor => _anchors[_controller.directory] ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _waterfallScroll.addListener(_preloadWaterfall);
+  }
+
+  @override
+  void dispose() {
+    _waterfallScroll.dispose();
+    super.dispose();
+  }
+
+  void _preloadWaterfall() {
+    if (cloudHomeLayoutMode != CloudHomeLayoutMode.waterfall) return;
+    final offset = _waterfallScroll.hasClients ? _waterfallScroll.offset : 0.0;
+    final row = (math.max(0.0, offset) / _waterfallRowExtent).floor();
+    _schedulePreload(row * _waterfallColumns, _waterfallCapacity);
+  }
+
+  Future<void> _moveByVolume(int delta) async {
+    if (cloudHomeLayoutMode == CloudHomeLayoutMode.paged) {
+      return _turnPage(delta);
+    }
+    if (_navigating || _controller.isLoading || !_waterfallScroll.hasClients) {
+      return;
+    }
+    final position = _waterfallScroll.position;
+    final next = (position.pixels + delta * position.viewportDimension * .9)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    _waterfallScroll.jumpTo(next);
+  }
 
   @override
   void didUpdateWidget(covariant CloudHomeView oldWidget) {
@@ -55,12 +93,27 @@ class _CloudHomeViewState extends State<CloudHomeView> {
 
   void _schedulePreload(int start, int capacity) {
     if (!widget.isActive || _controller.isLoading) return;
-    final key =
-        '${_controller.sourceKey}|${_controller.directory}|$start|$capacity';
-    if (_preloadKey == key) return;
+    final key = <Object?>[
+      _controller,
+      _controller.sourceKey,
+      _controller.directory,
+      start,
+      capacity,
+      for (final item
+          in _controller.items.skip(start).take(math.min(capacity * 2, 64)))
+        (
+          item.bindingToken,
+          item.path,
+          item.isDirectory,
+          item.entry.size,
+          item.entry.modifiedAt,
+          item.entry.eTag,
+        ),
+    ];
+    if (listEquals(_preloadKey, key)) return;
     _preloadKey = key;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !widget.isActive || key != _preloadKey) return;
+      if (!mounted || !widget.isActive || !identical(key, _preloadKey)) return;
       unawaited(_preload(start, capacity * 2));
     });
   }
@@ -173,7 +226,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
   }
 
   void _openComic(CloudHomeItem item) {
-    final comicId = _controller.comicIdFor(item.path);
+    final comicId = _controller.comicIdFor(item.comicPath);
     if (widget.onOpenComic != null) {
       widget.onOpenComic!(item, comicId);
       return;
@@ -251,8 +304,6 @@ class _CloudHomeViewState extends State<CloudHomeView> {
         _anchors.clear();
         _preloadKey = null;
       }
-      final volume = appdata.settings['homeCloudVolumeKeys'] != false;
-      final reverse = appdata.settings['homeCloudReverseVolumeKeys'] == true;
       return PopScope(
         canPop: !widget.isActive || !_controller.canGoUp,
         onPopInvokedWithResult: (didPop, result) {
@@ -261,10 +312,10 @@ class _CloudHomeViewState extends State<CloudHomeView> {
           }
         },
         child: VolumePageScope(
-          enabled: volume && library != null,
+          enabled: library != null,
           active: widget.isActive,
-          onPrevious: () => _turnPage(reverse ? 1 : -1),
-          onNext: () => _turnPage(reverse ? -1 : 1),
+          onPrevious: () => _moveByVolume(-1),
+          onNext: () => _moveByVolume(1),
           child: library == null
               ? _emptyBinding()
               : LayoutBuilder(
@@ -317,6 +368,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
   Widget _header({required bool compact}) {
     final pages = math.max(1, (_controller.items.length / _capacity).ceil());
     final page = (_anchor ~/ _capacity).clamp(0, pages - 1);
+    final progress = _controller.importProgress;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
       child: Row(
@@ -332,15 +384,17 @@ class _CloudHomeViewState extends State<CloudHomeView> {
           Expanded(
             child: Tooltip(
               message: _controller.directory,
-              child: Text(
-                _controller.isVirtualLibraryRoot
-                    ? _controller.mountedLibrary!.name
-                    : _controller.directory,
-                maxLines: compact ? 1 : 2,
-                overflow: TextOverflow.ellipsis,
-                textDirection: TextDirection.ltr,
-                style: Theme.of(context).textTheme.titleSmall,
-              ),
+              child: compact && progress != null && progress.total > 0
+                  ? _importProgress(progress, showTooltip: false)
+                  : Text(
+                      _controller.isVirtualLibraryRoot
+                          ? _controller.mountedLibrary!.name
+                          : _controller.directory,
+                      maxLines: compact ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
             ),
           ),
           if (!compact && (_controller.isRefreshing || _navigating))
@@ -351,7 +405,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
                 style: Theme.of(context).textTheme.labelSmall,
               ),
             ),
-          if (compact) ...[
+          if (compact && cloudHomeLayoutMode == CloudHomeLayoutMode.paged) ...[
             IconButton(
               key: const Key('cloud-home-previous'),
               tooltip: 'Previous page'.tl,
@@ -453,19 +507,33 @@ class _CloudHomeViewState extends State<CloudHomeView> {
     }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final scale = MediaQuery.textScalerOf(context).scale(15) / 15;
-        const horizontalPadding = 16.0;
-        const columnSpacing = 12.0;
-        const rowSpacing = 20.0;
+        final scaler = MediaQuery.textScalerOf(context);
+        final scale = scaler.scale(15) / 15;
+        final window = MediaQuery.sizeOf(context);
+        final portraitShelf =
+            !compact &&
+            window.height > window.width &&
+            window.width >= 640 &&
+            window.width <= 720 &&
+            window.height >= 840 &&
+            window.height <= 960 &&
+            constraints.maxWidth >= 560 &&
+            constraints.maxWidth <= 640;
+        final horizontalPadding = portraitShelf ? 20.0 : 16.0;
+        final columnSpacing = portraitShelf ? 14.0 : 12.0;
+        final rowSpacing = portraitShelf ? 24.0 : 20.0;
         final width = math.max(
           1.0,
           constraints.maxWidth - horizontalPadding * 2,
         );
         final minimumWidth = 120 * math.max(1.0, scale * .7);
-        var columns = math.max(
-          1,
-          ((width + columnSpacing) / (minimumWidth + columnSpacing)).floor(),
-        );
+        var columns = portraitShelf
+            ? 3
+            : math.max(
+                1,
+                ((width + columnSpacing) / (minimumWidth + columnSpacing))
+                    .floor(),
+              );
         // A phone-sized shelf keeps three compact books per row. Larger
         // accessibility text retains the wider slots it needs for legibility.
         if (constraints.maxWidth < 420 &&
@@ -485,10 +553,68 @@ class _CloudHomeViewState extends State<CloudHomeView> {
           1.0,
           constraints.maxHeight - footerHeight - safeBottom - 16,
         );
-        final titleHeight = 15 * scale * 1.3 * (compact ? 1 : 2);
-        final typeHeight = 12 * scale * 1.25;
+        final titleHeight = portraitShelf
+            ? (scaler.scale(16) * 1.3 * 2).ceilToDouble()
+            : 15 * scale * 1.3 * (compact ? 1 : 2);
+        final typeHeight = portraitShelf
+            ? (scaler.scale(12) * 1.25).ceilToDouble()
+            : 12 * scale * 1.25;
         final naturalHeight =
             itemWidth * 4 / 3 + 7 + titleHeight + 4 + typeHeight;
+        if (cloudHomeLayoutMode == CloudHomeLayoutMode.waterfall) {
+          _waterfallColumns = columns;
+          _waterfallRowExtent = naturalHeight + rowSpacing;
+          _waterfallCapacity =
+              columns *
+              math.max(1, (available / _waterfallRowExtent).ceil() + 1);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _preloadWaterfall();
+          });
+          final progress = _controller.importProgress;
+          return Column(
+            children: [
+              Expanded(
+                child: GridView.builder(
+                  key: PageStorageKey(
+                    'cloud-home-waterfall-${_controller.sourceKey}-${_controller.directory}',
+                  ),
+                  controller: _waterfallScroll,
+                  primary: false,
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPadding,
+                    8,
+                    horizontalPadding,
+                    8 + safeBottom,
+                  ),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisExtent: naturalHeight,
+                    crossAxisSpacing: columnSpacing,
+                    mainAxisSpacing: rowSpacing,
+                  ),
+                  itemCount: items.length,
+                  itemBuilder: (context, index) => _entry(
+                    items[index],
+                    compact: compact,
+                    portraitShelf: portraitShelf,
+                  ),
+                ),
+              ),
+              if (!compact && progress != null && progress.total > 0)
+                SafeArea(
+                  top: false,
+                  minimum: const EdgeInsets.only(bottom: 8),
+                  child: SizedBox(
+                    height: footerHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _importProgress(progress),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
         var rows = math.max(
           1,
           ((available + rowSpacing) / (naturalHeight + rowSpacing)).floor(),
@@ -500,6 +626,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
         if (extraRowHeight - textExtent >= itemWidth * 4 / 3 * .85) {
           rows++;
         }
+        if (portraitShelf) rows = math.min(rows, 2);
         final itemHeight = math.min(
           naturalHeight,
           math.max(1.0, (available - rowSpacing * (rows - 1)) / rows),
@@ -518,6 +645,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
         final start = page * _capacity;
         final visible = items.skip(start).take(_capacity).toList();
         _schedulePreload(start, _capacity);
+        final progress = _controller.importProgress;
         return Column(
           children: [
             Expanded(
@@ -540,8 +668,11 @@ class _CloudHomeViewState extends State<CloudHomeView> {
                     mainAxisSpacing: rowSpacing,
                   ),
                   itemCount: visible.length,
-                  itemBuilder: (context, index) =>
-                      _entry(visible[index], compact: compact),
+                  itemBuilder: (context, index) => _entry(
+                    visible[index],
+                    compact: compact,
+                    portraitShelf: portraitShelf,
+                  ),
                 ),
               ),
             ),
@@ -552,38 +683,52 @@ class _CloudHomeViewState extends State<CloudHomeView> {
                 child: SizedBox(
                   height: footerHeight,
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      IconButton(
-                        key: const Key('cloud-home-previous'),
-                        tooltip: 'Previous page'.tl,
-                        onPressed: page == 0 || _turning || _navigating
-                            ? null
-                            : () => _turnPage(-1),
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            '@page / @pages'.tlParams({
-                              'page': page + 1,
-                              'pages': pages,
-                            }),
-                            key: const Key('cloud-home-page-number'),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 16, right: 8),
+                          child: progress != null && progress.total > 0
+                              ? _importProgress(progress)
+                              : const SizedBox.shrink(),
                         ),
                       ),
-                      IconButton(
-                        key: const Key('cloud-home-next'),
-                        tooltip: 'Next page'.tl,
-                        onPressed: page + 1 >= pages || _turning || _navigating
-                            ? null
-                            : () => _turnPage(1),
-                        icon: const Icon(Icons.chevron_right),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: const Key('cloud-home-previous'),
+                            tooltip: 'Previous page'.tl,
+                            onPressed: page == 0 || _turning || _navigating
+                                ? null
+                                : () => _turnPage(-1),
+                            icon: const Icon(Icons.chevron_left),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                '@page / @pages'.tlParams({
+                                  'page': page + 1,
+                                  'pages': pages,
+                                }),
+                                key: const Key('cloud-home-page-number'),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('cloud-home-next'),
+                            tooltip: 'Next page'.tl,
+                            onPressed:
+                                page + 1 >= pages || _turning || _navigating
+                                ? null
+                                : () => _turnPage(1),
+                            icon: const Icon(Icons.chevron_right),
+                          ),
+                        ],
                       ),
+                      const Expanded(child: SizedBox.shrink()),
                     ],
                   ),
                 ),
@@ -591,6 +736,62 @@ class _CloudHomeViewState extends State<CloudHomeView> {
           ],
         );
       },
+    );
+  }
+
+  Widget _importProgress(
+    CloudHomeImportProgress progress, {
+    bool showTooltip = true,
+  }) {
+    final counts = <String, Object>{
+      'completed': progress.completed,
+      'total': progress.total,
+      'failed': progress.failed,
+    };
+    final label =
+        (progress.isRunning
+                ? 'Preparing @completed / @total'
+                : 'Processed @completed / @total')
+            .tlParams(counts);
+    final status = progress.failed > 0
+        ? '$label · ${'@failed failed'.tlParams(counts)}'
+        : label;
+    final indicator = ExcludeSemantics(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            status,
+            key: const Key('cloud-home-import-progress-text'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+          const SizedBox(height: 3),
+          LinearProgressIndicator(
+            key: const Key('cloud-home-import-progress-bar'),
+            value: (progress.completed / progress.total).clamp(0.0, 1.0),
+            minHeight: 2,
+            color: !progress.isRunning && progress.failed > 0
+                ? Theme.of(context).colorScheme.error
+                : null,
+          ),
+        ],
+      ),
+    );
+    return Semantics(
+      key: const Key('cloud-home-import-progress'),
+      liveRegion: true,
+      label: 'Library preparation'.tl,
+      value: status,
+      child: showTooltip
+          ? Tooltip(
+              message: '${'Library preparation'.tl} · $status',
+              child: indicator,
+            )
+          : indicator,
     );
   }
 
@@ -603,12 +804,44 @@ class _CloudHomeViewState extends State<CloudHomeView> {
     CloudHomeItemKind.pdfCollection => 'PDF',
     CloudHomeItemKind.imageComic => 'Images'.tl,
     _ =>
-      item.entry.name.contains('.')
-          ? item.entry.name.split('.').last.toUpperCase()
+      (item.comicEntry ?? item.entry).name.contains('.')
+          ? (item.comicEntry ?? item.entry).name.split('.').last.toUpperCase()
           : 'File'.tl,
   };
 
-  Widget _entry(CloudHomeItem item, {required bool compact}) {
+  String _subtitle(CloudHomeItem item) {
+    if (cloudHomeSubtitleMode == CloudHomeSubtitleMode.parentFolderName) {
+      final parts = item.path
+          .split('/')
+          .where((part) => part.isNotEmpty)
+          .toList();
+      if (parts.length > 1) return parts[parts.length - 2];
+      final libraryName = _controller.mountedLibrary?.name;
+      return libraryName == null || libraryName.isEmpty ? '/' : libraryName;
+    }
+    if (cloudHomeSubtitleMode == CloudHomeSubtitleMode.fileType) {
+      return _fileType(item);
+    }
+    if ((item.isDirectory && item.comicEntry != null) ||
+        item.kind == CloudHomeItemKind.imageComic ||
+        item.kind == CloudHomeItemKind.pdfCollection) {
+      return item.entry.name;
+    }
+    if (!item.isDirectory && comicFileExtension(item.entry.name) == 'pdf') {
+      final parent = item.path.split('/')..removeLast();
+      final name = parent.where((part) => part.isNotEmpty).lastOrNull;
+      if (name != null) return name;
+      final libraryName = _controller.mountedLibrary?.name;
+      return libraryName == null || libraryName.isEmpty ? '/' : libraryName;
+    }
+    return _fileType(item);
+  }
+
+  Widget _entry(
+    CloudHomeItem item, {
+    required bool compact,
+    required bool portraitShelf,
+  }) {
     final canOpen = item.isReadable || item.kind == CloudHomeItemKind.directory;
     final icon = switch (item.kind) {
       CloudHomeItemKind.directory => Icons.folder_outlined,
@@ -616,7 +849,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
       CloudHomeItemKind.unsupported => Icons.insert_drive_file_outlined,
       _ => Icons.menu_book_outlined,
     };
-    final type = _fileType(item);
+    final type = _subtitle(item);
     return Semantics(
       label: '${_title(item)}, $type',
       button: canOpen,
@@ -632,24 +865,41 @@ class _CloudHomeViewState extends State<CloudHomeView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final scaler = MediaQuery.textScalerOf(context);
-              final titleLine = scaler.scale(15) * 1.3;
-              final typeHeight = scaler.scale(12) * 1.25;
+              final titleFontSize = portraitShelf ? 16.0 : 15.0;
+              final titleLine = scaler.scale(titleFontSize) * 1.3;
+              final typeHeight = portraitShelf
+                  ? (scaler.scale(12) * 1.25).ceilToDouble()
+                  : scaler.scale(12) * 1.25;
               var titleLines = compact ? 1 : 2;
-              if (constraints.maxHeight <
-                  titleLine * titleLines + typeHeight + 4) {
+              if (!portraitShelf &&
+                  constraints.maxHeight <
+                      titleLine * titleLines + typeHeight + 4) {
                 titleLines = 1;
               }
+              final titleHeight = portraitShelf
+                  ? (titleLine * 2).ceilToDouble()
+                  : titleLine * titleLines;
               final showType =
-                  constraints.maxHeight >=
-                  titleLine * titleLines + typeHeight + 4;
-              final textHeight =
-                  titleLine * titleLines + (showType ? typeHeight + 4 : 0);
+                  constraints.maxHeight >= titleHeight + typeHeight + 4;
+              final textHeight = titleHeight + (showType ? typeHeight + 4 : 0);
               final coverHeight = math.min(
                 constraints.maxWidth * 4 / 3,
                 math.max(0.0, constraints.maxHeight - textHeight - 7),
               );
               final showCover = coverHeight >= 28;
               final coverWidth = coverHeight * 3 / 4;
+              final title = Text(
+                _title(item),
+                key: ValueKey('cloud-title-${item.path}'),
+                maxLines: titleLines,
+                overflow: TextOverflow.ellipsis,
+                textAlign: portraitShelf ? TextAlign.left : null,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontSize: titleFontSize,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
+                ),
+              );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -666,7 +916,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
                                 image: CachedImageProvider(
                                   item.cover!,
                                   sourceKey: _controller.sourceKey,
-                                  cid: _controller.comicIdFor(item.path),
+                                  cid: _controller.comicIdFor(item.comicPath),
                                 ),
                                 fit: BoxFit.cover,
                                 alignment: Alignment.topCenter,
@@ -677,19 +927,14 @@ class _CloudHomeViewState extends State<CloudHomeView> {
                     ),
                     const SizedBox(height: 7),
                   ],
-                  Flexible(
-                    child: Text(
-                      _title(item),
-                      key: ValueKey('cloud-title-${item.path}'),
-                      maxLines: titleLines,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                        height: 1.3,
-                      ),
-                    ),
-                  ),
+                  if (portraitShelf)
+                    SizedBox(
+                      width: double.infinity,
+                      height: titleHeight,
+                      child: title,
+                    )
+                  else
+                    Flexible(child: title),
                   if (showType) ...[
                     const SizedBox(height: 4),
                     Text(

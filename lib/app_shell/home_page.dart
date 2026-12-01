@@ -29,6 +29,8 @@ class _HomePageState extends State<HomePage> {
   late final CloudHomeController _cloud;
   late bool _visitedFavorites;
   late bool _visitedCloud;
+  bool _cloudInitialized = false;
+  bool _initialImportStarted = false;
 
   bool get _showCloud => appdata.settings['homeView'] == 'cloud';
 
@@ -39,7 +41,12 @@ class _HomePageState extends State<HomePage> {
     _visitedCloud = _showCloud;
     _visitedFavorites = !_showCloud;
     appdata.settings.addListener(_onSettingsChanged);
-    unawaited(_cloud.initialize());
+    unawaited(
+      _cloud.initialize().then((_) {
+        _cloudInitialized = true;
+        _startInitialImport();
+      }),
+    );
   }
 
   void _onSettingsChanged() {
@@ -48,6 +55,27 @@ class _HomePageState extends State<HomePage> {
       _visitedCloud |= _showCloud;
       _visitedFavorites |= !_showCloud;
     });
+    _startInitialImport();
+  }
+
+  void _startInitialImport() {
+    if (!mounted ||
+        !_cloudInitialized ||
+        _initialImportStarted ||
+        !widget.isActive ||
+        !_showCloud) {
+      return;
+    }
+    _initialImportStarted = true;
+    if (_cloud.importProgress == null) {
+      unawaited(_cloud.cacheCurrentDirectory());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _startInitialImport();
   }
 
   void _select(bool cloud) {

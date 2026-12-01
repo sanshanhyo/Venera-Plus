@@ -1,13 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_cache.dart';
+import 'package:venera_plus/features/cloud_home/cloud_home_cover_cache.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_controller.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_source.dart';
 import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
+import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 const _account = StorageAccount(
@@ -49,12 +56,20 @@ RemoteEntry _folder(String path) => RemoteEntry(
   isDirectory: true,
 );
 
+Uint8List _validThumbnailPng() => Uint8List.fromList(
+  base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
+  ),
+);
+
 void main() {
   late Directory temporary;
   late RemoteStorageAccounts storage;
   final controllers = <CloudHomeController>[];
 
-  setUp(() {
+  setUp(() async {
+    await CacheManager.resetForTesting();
+    ImageDownloader.debugResetSourceImageLoading();
     temporary = Directory.systemTemp.createTempSync('venera-cloud-home-');
     App.dataPath = temporary.path;
     App.cachePath = temporary.path;
@@ -73,6 +88,8 @@ void main() {
     controllers.clear();
     storage.dispose();
     MetadataStore.resetForTesting();
+    ImageDownloader.debugResetSourceImageLoading();
+    await CacheManager.resetForTesting();
     await temporary.delete(recursive: true);
   });
 
@@ -252,6 +269,59 @@ void main() {
       );
     }
   });
+
+  test(
+    'only a single supported comic target makes a folder directly readable',
+    () async {
+      final store = _Store({
+        '/Comic/': [
+          _folder('/Comic/Single/'),
+          _folder('/Comic/Mixed/'),
+          _folder('/Comic/Multiple/'),
+          _folder('/Comic/Ordinary/'),
+        ],
+        '/Comic/Single/': [_file('/Comic/Single/book.cbz')],
+        '/Comic/Mixed/': [
+          _file('/Comic/Mixed/book.cbz'),
+          _file('/Comic/Mixed/notes.txt'),
+        ],
+        '/Comic/Multiple/': [
+          _file('/Comic/Multiple/one.cbz'),
+          _file('/Comic/Multiple/two.epub'),
+        ],
+        '/Comic/Ordinary/': [_file('/Comic/Ordinary/notes.txt')],
+      });
+      final controller = create(store);
+      await controller.initialize();
+
+      final folders = {for (final item in controller.items) item.name: item};
+      final single = await controller.resolveItemForOpen(folders['Single']!);
+      final mixed = await controller.resolveItemForOpen(folders['Mixed']!);
+      final multiple = await controller.resolveItemForOpen(
+        folders['Multiple']!,
+      );
+      final ordinary = await controller.resolveItemForOpen(
+        folders['Ordinary']!,
+      );
+
+      expect(single?.kind, CloudHomeItemKind.comicFile);
+      expect(single?.path, '/Comic/Single/');
+      expect(single?.comicEntry?.path, '/Comic/Single/book.cbz');
+      for (final directory in [mixed, multiple, ordinary]) {
+        expect(directory?.kind, CloudHomeItemKind.directory);
+        expect(directory?.comicEntry, isNull);
+      }
+      expect(
+        store.calls,
+        containsAll([
+          '/Comic/Single/',
+          '/Comic/Mixed/',
+          '/Comic/Multiple/',
+          '/Comic/Ordinary/',
+        ]),
+      );
+    },
+  );
 
   test(
     'PDF collections warm the collection reader instead of its first file',
@@ -469,6 +539,233 @@ void main() {
   });
 
   test(
+    'warm import exposes a reusable cover while the next book is pending',
+    () async {
+      const sourceKey = 'cloud_home_import_cover_test';
+      const firstPath = '/Comic/01-first.pdf';
+      const secondPath = '/Comic/02-second.pdf';
+      const firstCover = 'https://example.invalid/first-cover.png';
+      const secondCover = 'https://example.invalid/second-cover.png';
+      final secondStarted = Completer<void>();
+      final secondGate = Completer<void>();
+      final png = _validThumbnailPng();
+      final store = _Store({
+        '/Comic/': [_file(firstPath), _file(secondPath)],
+      });
+      final source = _cloudHomeSource(sourceKey, (id) async {
+        if (id.endsWith('02-second.pdf')) {
+          if (!secondStarted.isCompleted) secondStarted.complete();
+          await secondGate.future;
+        }
+        final cover = id.endsWith('01-first.pdf') ? firstCover : secondCover;
+        return Res(
+          ComicDetails.fromJson({
+            'title': id.split('/').last,
+            'cover': cover,
+            'tags': <String, Object?>{},
+            'sourceKey': sourceKey,
+            'comicId': id,
+          }),
+        );
+      });
+      final sourceManager = ComicSourceManager()..add(source);
+      var imageLoads = 0;
+      await CacheManager.resetForTesting();
+      CacheManager.debugDisableInitialScan = true;
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'loadBytes': (_) async {
+            imageLoads++;
+            return png;
+          },
+        },
+      );
+      addTearDown(() async {
+        sourceManager.remove(sourceKey);
+        ImageDownloader.debugResetSourceImageLoading();
+        await CacheManager.resetForTesting();
+      });
+
+      final controller = CloudHomeController(
+        accounts: storage,
+        storeFactory: (_) => store,
+        cache: CloudHomeDirectoryCache(
+          directoryPath: '${temporary.path}/import-cover-cache',
+        ),
+        ensureSource: (_) async => sourceKey,
+      );
+      controllers.add(controller);
+      await controller.initialize();
+
+      final importing = controller.cacheCurrentDirectory();
+      await secondStarted.future;
+
+      final progress = controller.importProgress!;
+      expect(progress.total, 2);
+      expect(progress.completed, 1);
+      expect(progress.failed, 0);
+      expect(progress.isRunning, isTrue);
+      final first = controller.items.singleWhere(
+        (item) => item.path == firstPath,
+      );
+      expect(first.cover, firstCover);
+      final cachedCover = await CacheManager().findCache(
+        '$firstCover@$sourceKey@${controller.comicIdFor(first.comicPath)}',
+      );
+      expect(cachedCover, isNotNull);
+      expect(await cachedCover!.readAsBytes(), png);
+      expect(imageLoads, 1);
+
+      secondGate.complete();
+      await importing;
+      expect(controller.importProgress?.total, 2);
+      expect(controller.importProgress?.completed, 2);
+      expect(controller.importProgress?.failed, 0);
+      expect(controller.importProgress?.isRunning, isFalse);
+      expect(
+        controller.items.singleWhere((item) => item.path == secondPath).cover,
+        secondCover,
+      );
+    },
+  );
+
+  test(
+    'cold restart restores a validated cover from a Unicode cache path and isolates accounts',
+    () async {
+      const sourceKey = 'cloud_home_cold_cover_restart_test';
+      const bookPath = '/Comic/漫画 2026/Book One.pdf';
+      const coverUrl = 'https://example.invalid/cold-restart-cover.png';
+      final png = _validThumbnailPng();
+      final appData = Directory('${temporary.path}/Cloud Home 缓存 with spaces');
+      App.dataPath = appData.path;
+      App.cachePath = appData.path;
+
+      var detailCalls = 0;
+      var imageLoads = 0;
+      final sourceManager = ComicSourceManager()
+        ..add(
+          _cloudHomeSource(sourceKey, (id) async {
+            detailCalls++;
+            return Res(
+              ComicDetails.fromJson({
+                'title': id.split('/').last,
+                'cover': coverUrl,
+                'tags': <String, Object?>{},
+                'sourceKey': sourceKey,
+                'comicId': id,
+              }),
+            );
+          }),
+        );
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'loadBytes': (_) async {
+            imageLoads++;
+            return png;
+          },
+        },
+      );
+      addTearDown(() async {
+        sourceManager.remove(sourceKey);
+        ImageDownloader.debugResetSourceImageLoading();
+        await CacheManager.resetForTesting();
+      });
+
+      CloudHomeController createController(_Store remoteStore) {
+        final controller = CloudHomeController(
+          accounts: storage,
+          storeFactory: (_) => remoteStore,
+          cache: CloudHomeDirectoryCache(
+            directoryPath: '${temporary.path}/cold-restart-directory-cache',
+          ),
+          ensureSource: (_) async => sourceKey,
+        );
+        controllers.add(controller);
+        return controller;
+      }
+
+      CacheManager.debugDisableInitialScan = true;
+      final firstStore = _Store({
+        '/Comic/': [_file(bookPath)],
+      });
+      final first = createController(firstStore);
+      await first.initialize();
+      await first.cacheCurrentDirectory();
+      expect(detailCalls, 1);
+      expect(imageLoads, 1);
+      expect(first.items.single.cover, coverUrl);
+      final firstScope = jsonEncode([sourceKey, _account.id]);
+      final record = await CloudHomeCoverCache().read(
+        firstScope,
+        first.items.single.entry,
+      );
+      expect(record, isNotNull);
+      final cacheFile = await CacheManager().findCache(record!.cacheKey);
+      expect(cacheFile, isNotNull);
+      expect(await cacheFile!.readAsBytes(), png);
+
+      controllers.remove(first);
+      first.dispose();
+      await CacheManager.resetForTesting();
+      CacheManager.debugDisableInitialScan = true;
+
+      final restartedStore = _Store({
+        '/Comic/': [_file(bookPath)],
+      });
+      final restarted = createController(restartedStore);
+      await restarted.initialize();
+      await restarted.cacheCurrentDirectory();
+      expect(detailCalls, 1);
+      expect(imageLoads, 1);
+      final restoredCover = restarted.items.single.cover!;
+      expect(restoredCover, startsWith('file://'));
+      final restoredFile = File(restoredCover.substring('file://'.length));
+      expect(restoredFile.path, contains('Cloud Home 缓存 with spaces'));
+      expect(await restoredFile.readAsBytes(), png);
+      expect(restartedStore.calls, ['/Comic/']);
+
+      controllers.remove(restarted);
+      restarted.dispose();
+      const secondAccount = StorageAccount(
+        id: 'drive-two',
+        backend: StorageBackend.webdav,
+        driver: 'WebDAV',
+        name: 'Second Drive',
+        authorization: {},
+      );
+      const secondLibrary = RemoteLibrary(
+        id: 'library-two',
+        sourceKey: sourceKey,
+        accountId: 'drive-two',
+        directories: ['/Comic/'],
+        name: 'Second account library',
+        autoRefresh: false,
+      );
+      appdata.settings[remoteStorageAccountsSetting] = [
+        _account.toJson(),
+        secondAccount.toJson(),
+      ];
+      appdata.settings[remoteLibrariesSetting] = [
+        _library.toJson(),
+        secondLibrary.toJson(),
+      ];
+      appdata.settings[homeRemoteLibraryMountSetting] = CloudHomeLibraryMount(
+        libraryId: secondLibrary.id,
+      ).toJson();
+      appdata.settings[homeRemoteLocationSetting] = null;
+      final secondAccountStore = _Store({
+        '/Comic/': [_file(bookPath)],
+      });
+      final secondScope = createController(secondAccountStore);
+      await secondScope.initialize();
+      await secondScope.cacheCurrentDirectory();
+      expect(detailCalls, 2);
+      expect(secondScope.items.single.cover, coverUrl);
+      expect(secondAccountStore.calls, ['/Comic/']);
+    },
+  );
+
+  test(
     'refresh warms the same path again after its remote version changes',
     () async {
       final store = _Store({
@@ -488,6 +785,117 @@ void main() {
       expect(controller.items.single.entry.eTag, 'two');
       expect(controller.items.single.cover, 'cover-2');
       expect(calls, 2);
+    },
+  );
+
+  test(
+    'failed details and covers retry without refetching successful details',
+    () async {
+      const sourceKey = 'cloud_home_preload_retry_test';
+      final store = _Store({
+        '/Comic/': [
+          _file('/Comic/description-failure.pdf'),
+          _file('/Comic/cover-failure.pdf'),
+          _file('/Comic/no-cover.pdf'),
+          _file('/Comic/window-extension.pdf'),
+        ],
+      });
+      final detailsCalls = <String, int>{};
+      final thumbnailCalls = <String, int>{};
+      final source = _cloudHomeSource(sourceKey, (id) async {
+        final attempt = detailsCalls.update(
+          id,
+          (value) => value + 1,
+          ifAbsent: () => 1,
+        );
+        if (id.endsWith('description-failure.pdf') && attempt == 1) {
+          return const Res.error('Comic details are temporarily unavailable');
+        }
+        final cover = id.endsWith('no-cover.pdf')
+            ? ''
+            : 'https://example.invalid/${id.split('/').last}.jpg';
+        return Res(
+          ComicDetails.fromJson({
+            'title': id.split('/').last,
+            'cover': cover,
+            'tags': <String, Object?>{},
+            'sourceKey': sourceKey,
+            'comicId': id,
+          }),
+        );
+      });
+      final sourceManager = ComicSourceManager();
+      sourceManager.add(source);
+      ImageDownloader.configureThumbnailBytesOverride((url, _) async {
+        final attempt = thumbnailCalls.update(
+          url,
+          (value) => value + 1,
+          ifAbsent: () => 1,
+        );
+        if (url.contains('cover-failure.pdf') && attempt == 1) {
+          throw StateError('Cover is temporarily unavailable');
+        }
+        return _validThumbnailPng();
+      });
+      addTearDown(() {
+        sourceManager.remove(sourceKey);
+        ImageDownloader.configureThumbnailBytesOverride(null);
+      });
+
+      final controller = CloudHomeController(
+        accounts: storage,
+        storeFactory: (_) => store,
+        cache: CloudHomeDirectoryCache(
+          directoryPath: '${temporary.path}/retry-cache',
+        ),
+        ensureSource: (_) async => sourceKey,
+      );
+      controllers.add(controller);
+      await controller.initialize();
+      expect(controller.sourceKey, sourceKey);
+      expect(
+        controller.items.map((item) => item.path),
+        unorderedEquals([
+          '/Comic/description-failure.pdf',
+          '/Comic/cover-failure.pdf',
+          '/Comic/no-cover.pdf',
+          '/Comic/window-extension.pdf',
+        ]),
+      );
+      expect(controller.items.every((item) => item.isReadable), isTrue);
+      expect(ComicSource.find(sourceKey), same(source));
+
+      await controller.preload(start: 0, count: 3);
+      expect(detailsCalls, {
+        '/Comic/description-failure.pdf': 1,
+        '/Comic/cover-failure.pdf': 1,
+        '/Comic/no-cover.pdf': 1,
+      });
+      expect(thumbnailCalls.values, everyElement(1));
+
+      await controller.preload(start: 0, count: 3);
+      expect(detailsCalls, {
+        '/Comic/description-failure.pdf': 2,
+        '/Comic/cover-failure.pdf': 1,
+        '/Comic/no-cover.pdf': 1,
+      });
+      expect((thumbnailCalls.values.toList()..sort()), [1, 2]);
+
+      final coversAfterRetry = {
+        for (final item in controller.items) item.path: item.cover,
+      };
+      expect(coversAfterRetry['/Comic/description-failure.pdf'], isNotNull);
+      expect(coversAfterRetry['/Comic/cover-failure.pdf'], isNotNull);
+      expect(coversAfterRetry['/Comic/no-cover.pdf'], isNull);
+
+      await controller.preload(start: 0, count: 4);
+      expect(detailsCalls, {
+        '/Comic/description-failure.pdf': 2,
+        '/Comic/cover-failure.pdf': 1,
+        '/Comic/no-cover.pdf': 1,
+        '/Comic/window-extension.pdf': 1,
+      });
+      expect((thumbnailCalls.values.toList()..sort()), [1, 1, 2]);
     },
   );
 
@@ -1002,3 +1410,42 @@ class _Store implements RemoteFileStore {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+ComicSource _cloudHomeSource(
+  String key,
+  Future<Res<ComicDetails>> Function(String id) loadComicInfo,
+) => ComicSource(
+  'Cloud Home test',
+  key,
+  null,
+  null,
+  null,
+  null,
+  const [],
+  null,
+  null,
+  loadComicInfo,
+  null,
+  null,
+  null,
+  null,
+  '',
+  '',
+  '1.0.0',
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  false,
+  false,
+  null,
+  null,
+);

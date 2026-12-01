@@ -805,6 +805,8 @@ class Settings with ChangeNotifier {
     'comicTileScale': 1.00, // 0.75-1.25
     'favoritesDisplayMode': 'list', // list, gallery
     'favoritesGalleryColumns': 0, // 0 means automatic, 2-6 are fixed
+    'cloudHomeSubtitleMode': 'folderName',
+    'cloudHomeLayoutMode': 'paged',
     'color': 'system', // red, pink, purple, green, orange, blue
     'theme_mode': 'system', // light, dark, system
     'newFavoriteAddTo': 'start', // start, end

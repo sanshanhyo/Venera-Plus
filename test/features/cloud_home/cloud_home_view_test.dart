@@ -9,21 +9,34 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_shell/home_page.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_controller.dart';
+import 'package:venera_plus/features/cloud_home/cloud_home_preferences.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_view.dart';
 import 'package:venera_plus/features/cloud_home/cloud_home_settings_view.dart';
+import 'package:venera_plus/features/settings/app.dart';
+import 'package:venera_plus/features/sync/sync.dart';
+import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 void main() {
   setUp(() {
     final previous = appdata.settings['homeCloudVolumeKeys'];
     final language = appdata.settings['language'];
+    final subtitleMode = appdata.settings[cloudHomeSubtitleModeSetting];
+    final layoutMode = appdata.settings[cloudHomeLayoutModeSetting];
     appdata.settings['homeCloudVolumeKeys'] = false;
     appdata.settings['language'] = 'en-US';
+    appdata.settings[cloudHomeSubtitleModeSetting] =
+        CloudHomeSubtitleMode.fileType.name;
+    appdata.settings[cloudHomeLayoutModeSetting] =
+        CloudHomeLayoutMode.paged.name;
     addTearDown(() {
       appdata.settings['homeCloudVolumeKeys'] = previous;
       appdata.settings['language'] = language;
+      appdata.settings[cloudHomeSubtitleModeSetting] = subtitleMode;
+      appdata.settings[cloudHomeLayoutModeSetting] = layoutMode;
     });
   });
 
@@ -53,6 +66,489 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'same-page listing replacement updates the preload window without metadata loops',
+    (tester) async {
+      final controller = _BrowserController()
+        ..customItems = List.generate(
+          30,
+          (index) => _testFolderItem(
+            'Cached$index',
+            '/Comic/Cached$index/',
+            eTag: 'cached-$index',
+          ),
+        );
+      await _show(tester, controller);
+
+      expect(controller.preloads, [(start: 0, count: 12)]);
+      expect(controller.preloadTargets.single.first, '/Comic/Cached0/');
+      final initialGridRect = tester.getRect(find.byType(GridView));
+      final initialChildCount =
+          (tester.widget<GridView>(find.byType(GridView)).childrenDelegate
+                  as SliverChildBuilderDelegate)
+              .childCount;
+
+      controller.customItems = List.generate(
+        30,
+        (index) => _testFolderItem(
+          index == 0 ? 'Remote0' : 'Cached$index',
+          index == 0 ? '/Comic/Remote0/' : '/Comic/Cached$index/',
+          eTag: 'remote-$index',
+        ),
+      );
+      controller.notifyListeners();
+      await tester.pumpAndSettle();
+
+      expect(controller.preloads, [
+        (start: 0, count: 12),
+        (start: 0, count: 12),
+      ]);
+      expect(controller.preloadTargets[1].first, '/Comic/Remote0/');
+      expect(tester.getRect(find.byType(GridView)), initialGridRect);
+      expect(
+        (tester.widget<GridView>(find.byType(GridView)).childrenDelegate
+                as SliverChildBuilderDelegate)
+            .childCount,
+        initialChildCount,
+      );
+
+      final completedPreloads = controller.preloads.length;
+      controller.customItems = controller.items
+          .map((item) => item.copyWith(displayName: 'Metadata ${item.name}'))
+          .toList();
+      controller.notifyListeners();
+      await tester.pumpAndSettle();
+      controller.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(controller.preloads, hasLength(completedPreloads));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Leaf portrait layout keeps six cards and switches backing-folder captions',
+    (tester) async {
+      final previousSettings =
+          jsonDecode(jsonEncode(appdata.toJson()['settings']))
+              as Map<String, dynamic>;
+      String? previousDataPath;
+      String? previousCachePath;
+      try {
+        previousDataPath = App.dataPath;
+        previousCachePath = App.cachePath;
+      } catch (_) {
+        // Flutter widget tests may not have run normal app startup.
+      }
+      final directory = Directory.systemTemp.createTempSync(
+        'leaf-home-layout-',
+      );
+      App.dataPath = directory.path;
+      App.cachePath = directory.path;
+      appdata.settings['homeView'] = 'cloud';
+      appdata.settings['deviceId'] = '';
+      appdata.settings['deviceSpecificSettings'] = <String, dynamic>{};
+      appdata.settings[cloudHomeSubtitleModeSetting] =
+          CloudHomeSubtitleMode.folderName.name;
+      addTearDown(() async {
+        appdata.settings.replaceAll(previousSettings);
+        App.dataPath = previousDataPath ?? Directory.systemTemp.path;
+        App.cachePath = previousCachePath ?? Directory.systemTemp.path;
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+
+      final entries = <CloudHomeItem>[
+        _leafItem(
+          name: 'Series',
+          path: '/Comic/Series/',
+          kind: CloudHomeItemKind.imageComic,
+          displayName:
+              'A very long display title that should wrap and end with ellipsis',
+        ),
+        _leafItem(
+          name: 'Collection',
+          path: '/Comic/Collection/',
+          kind: CloudHomeItemKind.pdfCollection,
+          displayName: 'Collected volumes',
+        ),
+        _leafItem(
+          name: 'volume.pdf',
+          path: '/Comic/Loose/volume.pdf',
+          kind: CloudHomeItemKind.comicFile,
+        ),
+        _leafItem(
+          name: 'root.pdf',
+          path: '/root.pdf',
+          kind: CloudHomeItemKind.comicFile,
+        ),
+        for (var index = 4; index < 12; index++)
+          _leafItem(
+            name: 'Folder$index',
+            path: '/Comic/Folder$index/',
+            kind: CloudHomeItemKind.directory,
+          ),
+      ];
+
+      for (final scale in [0.85, 1.0]) {
+        final controller = _BrowserController()..customItems = entries;
+        await _showLeafShelf(tester, controller, textScale: scale);
+
+        final grid = tester.widget<GridView>(
+          find.byKey(const Key('cloud-home-page-grid')),
+        );
+        final delegate =
+            grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(delegate.crossAxisCount, 3);
+        expect(
+          (grid.childrenDelegate as SliverChildBuilderDelegate).childCount,
+          6,
+        );
+        for (final item in entries.take(6)) {
+          expect(
+            find.byKey(ValueKey('cloud-entry-${item.path}')),
+            findsOneWidget,
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('cloud-entry-/Comic/Folder6/')),
+          findsNothing,
+        );
+
+        final cover = tester.getRect(
+          find.byKey(const ValueKey('cloud-cover-/Comic/Series/')),
+        );
+        final titleFinder = find.byKey(
+          const ValueKey('cloud-title-/Comic/Series/'),
+        );
+        final titleRect = tester.getRect(titleFinder);
+        final title = tester.widget<Text>(titleFinder);
+        if (scale == 0.85) {
+          expect(cover.width, closeTo(178, 1));
+          expect(cover.height, closeTo(237.3, 1));
+        } else {
+          expect(cover.width, closeTo(174, 2));
+          expect(cover.height, closeTo(232, 2));
+        }
+        expect(cover.width / cover.height, closeTo(0.75, 0.001));
+        expect(titleRect.left, closeTo(cover.left, 0.1));
+        expect(title.maxLines, 2);
+        expect(title.overflow, TextOverflow.ellipsis);
+        expect(title.textAlign, TextAlign.left);
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('cloud-type-/Comic/Series/')),
+              )
+              .data,
+          'Series',
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('cloud-type-/Comic/Collection/')),
+              )
+              .data,
+          'Collection',
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(
+                  const ValueKey('cloud-type-/Comic/Loose/volume.pdf'),
+                ),
+              )
+              .data,
+          'Loose',
+        );
+        expect(
+          tester
+              .widget<Text>(find.byKey(const ValueKey('cloud-type-/root.pdf')))
+              .data,
+          'Demo library',
+        );
+
+        if (scale == 1.0) {
+          await tester.tap(find.byKey(const Key('open-cloud-settings-test')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('cloud-home-subtitle-mode')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('File type').last);
+          await tester.pumpAndSettle();
+          expect(
+            appdata.settings[cloudHomeSubtitleModeSetting],
+            CloudHomeSubtitleMode.fileType.name,
+          );
+          expect(
+            tester
+                .widget<Text>(
+                  find.byKey(const ValueKey('cloud-type-/Comic/Series/')),
+                )
+                .data,
+            'Images',
+          );
+          expect(
+            tester
+                .widget<Text>(
+                  find.byKey(const ValueKey('cloud-type-/Comic/Collection/')),
+                )
+                .data,
+            'PDF',
+          );
+          await tester.tap(find.text('Cancel').last);
+          await tester.pumpAndSettle();
+          appdata.settings[cloudHomeSubtitleModeSetting] =
+              CloudHomeSubtitleMode.folderName.name;
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<Text>(
+                  find.byKey(const ValueKey('cloud-type-/Comic/Series/')),
+                )
+                .data,
+            'Series',
+          );
+        }
+
+        await tester.tap(find.byKey(const Key('cloud-home-next')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('cloud-entry-/Comic/Folder6/')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('cloud-entry-/Comic/Series/')),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(const Key('cloud-home-previous')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('cloud-entry-/Comic/Series/')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        controller.dispose();
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    },
+  );
+
+  testWidgets(
+    'Storage and Sync opens the shared Cloud Home subtitle and display controls',
+    (tester) async {
+      final previousSettings = Map<String, dynamic>.from(
+        jsonDecode(jsonEncode(appdata.toJson()['settings'])) as Map,
+      );
+      final previousImplicit = Map<String, dynamic>.from(appdata.implicitData);
+      DataSync.resetForTesting();
+      DataSync.debugDisableWindowCloseHandler = true;
+      appdata.implicitData['webdavSyncMode'] = 'manual';
+      appdata.settings[remoteStorageAccountsSetting] = [];
+      appdata.settings[remoteLibrariesSetting] = [];
+      appdata.settings[homeRemoteLibraryMountSetting] = null;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        DataSync.resetForTesting();
+        appdata.settings.replaceAll(previousSettings);
+        appdata.implicitData = previousImplicit;
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(674, 896);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: StorageAndSyncSettings())),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Cloud Storage Uses'), findsOneWidget);
+      final entry = find.byKey(const Key('cloud-home-entry'));
+      await tester.ensureVisible(entry);
+      await tester.tap(entry);
+      await tester.pumpAndSettle();
+      expect(find.text('Cloud Home Settings'), findsOneWidget);
+      expect(find.text('Use volume keys in Cloud Home'), findsNothing);
+      expect(find.text('Reverse Cloud Home volume keys'), findsNothing);
+
+      final subtitle = find.byKey(const Key('cloud-home-subtitle-mode'));
+      await tester.ensureVisible(subtitle);
+      await tester.tap(subtitle);
+      await tester.pumpAndSettle();
+      expect(find.text('Folder name'), findsOneWidget);
+      expect(find.text('File type'), findsWidgets);
+      expect(find.text('Parent folder name'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      final mode = find.byKey(const Key('cloud-home-layout-mode'));
+      await tester.ensureVisible(mode);
+      await tester.tap(mode);
+      await tester.pumpAndSettle();
+      expect(find.text('Paged'), findsWidgets);
+      expect(find.text('Waterfall'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+      expect(entry, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'parent captions and waterfall mode preserve the paged Leaf shelf',
+    (tester) async {
+      final previousSettings = Map<String, dynamic>.from(
+        jsonDecode(jsonEncode(appdata.toJson()['settings'])) as Map,
+      );
+      String? previousDataPath;
+      String? previousCachePath;
+      try {
+        previousDataPath = App.dataPath;
+        previousCachePath = App.cachePath;
+      } catch (_) {
+        // This fixture can run before normal app startup initializes paths.
+      }
+      final directory = Directory.systemTemp.createTempSync(
+        'leaf-shelf-modes-',
+      );
+      App.dataPath = directory.path;
+      App.cachePath = directory.path;
+      appdata.settings['homeView'] = 'cloud';
+      appdata.settings['homeCloudReverseVolumeKeys'] = true;
+      addTearDown(() async {
+        appdata.settings.replaceAll(previousSettings);
+        App.dataPath = previousDataPath ?? Directory.systemTemp.path;
+        App.cachePath = previousCachePath ?? Directory.systemTemp.path;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        if (await directory.exists()) await directory.delete(recursive: true);
+      });
+      const bookPath = '/Comic/Author/Manga/';
+      final controller = _BrowserController()
+        ..customItems = [
+          const CloudHomeItem(
+            entry: RemoteEntry(
+              name: 'Manga',
+              path: bookPath,
+              isDirectory: true,
+            ),
+            comicEntry: RemoteEntry(
+              name: 'content.cbz',
+              path: '${bookPath}content.cbz',
+              isDirectory: false,
+            ),
+            kind: CloudHomeItemKind.comicFile,
+          ),
+          _leafItem(
+            name: 'root.pdf',
+            path: '/root.pdf',
+            kind: CloudHomeItemKind.comicFile,
+          ),
+          for (var index = 2; index < 30; index++)
+            _leafItem(
+              name: 'Folder$index',
+              path: '/Comic/Folder$index/',
+              kind: CloudHomeItemKind.directory,
+            ),
+        ];
+      await _showLeafShelf(tester, controller, textScale: .85);
+      final initialCover = tester.getRect(
+        find.byKey(const ValueKey('cloud-cover-$bookPath')),
+      );
+      expect(initialCover.width, closeTo(178, 1));
+      expect(
+        (tester.widget<GridView>(find.byType(GridView)).childrenDelegate
+                as SliverChildBuilderDelegate)
+            .childCount,
+        6,
+      );
+
+      await tester.tap(find.byKey(const Key('open-cloud-settings-test')));
+      await tester.pumpAndSettle();
+      expect(find.text('Use volume keys in Cloud Home'), findsNothing);
+      expect(find.text('Reverse Cloud Home volume keys'), findsNothing);
+      await tester.tap(find.byKey(const Key('cloud-home-subtitle-mode')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Parent folder name').last);
+      await tester.pumpAndSettle();
+      expect(cloudHomeSubtitleMode, CloudHomeSubtitleMode.parentFolderName);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('cloud-type-$bookPath')))
+            .data,
+        'Author',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('cloud-type-/root.pdf')))
+            .data,
+        'Demo library',
+      );
+      final modeSetting = find.byKey(const Key('cloud-home-layout-mode'));
+      await tester.ensureVisible(modeSetting);
+      await tester.tap(modeSetting);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Waterfall').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+
+      expect(cloudHomeLayoutMode, CloudHomeLayoutMode.waterfall);
+      expect(find.byKey(const Key('cloud-home-next')), findsNothing);
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      expect(grid.physics, isNot(isA<NeverScrollableScrollPhysics>()));
+      expect(
+        (grid.childrenDelegate as SliverChildBuilderDelegate).childCount,
+        30,
+      );
+      final scrolling = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(GridView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.drag(find.byType(GridView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(scrolling.position.pixels, greaterThan(0));
+      expect(controller.preloads.last.start, greaterThan(0));
+      final beforeVolume = scrolling.position.pixels;
+      final scope = tester.widget<VolumePageScope>(
+        find.byType(VolumePageScope),
+      );
+      expect(scope.enabled, isTrue);
+      scope.onNext();
+      await tester.pumpAndSettle();
+      expect(scrolling.position.pixels, greaterThan(beforeVolume));
+
+      await tester.tap(find.byKey(const Key('open-cloud-settings-test')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(modeSetting);
+      await tester.tap(modeSetting);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Paged').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').last);
+      await tester.pumpAndSettle();
+      expect(cloudHomeLayoutMode, CloudHomeLayoutMode.paged);
+      expect(find.byKey(const Key('cloud-home-next')), findsOneWidget);
+      final paged = tester.widget<GridView>(find.byType(GridView));
+      expect(paged.physics, isA<NeverScrollableScrollPhysics>());
+      expect(
+        (paged.childrenDelegate as SliverChildBuilderDelegate).childCount,
+        6,
+      );
+      expect(
+        tester.getRect(find.byKey(const ValueKey('cloud-cover-$bookPath'))),
+        initialCover,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      controller.dispose();
+    },
+  );
 
   testWidgets('returning to a parent restores its screen', (tester) async {
     final controller = _BrowserController();
@@ -102,6 +598,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('original_chapter9'), findsOneWidget);
     gate.complete();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('determinate import progress keeps paging and navigation live', (
+    tester,
+  ) async {
+    final controller = _BrowserController()..gate = Completer<void>();
+    await _show(tester, controller);
+    final initialGridRect = tester.getRect(find.byType(GridView));
+    final initialCoverRect = tester.getRect(
+      find.byKey(const ValueKey('cloud-cover-/Comic/Folder0/')),
+    );
+
+    controller.progress = const CloudHomeImportProgress(
+      total: 4,
+      completed: 1,
+      failed: 0,
+    );
+    controller.notifyListeners();
+    await tester.pump();
+
+    final progressKey = find.byKey(const Key('cloud-home-import-progress-bar'));
+    expect(
+      tester.widget<LinearProgressIndicator>(progressKey).value,
+      closeTo(.25, .001),
+    );
+    expect(tester.getRect(find.byType(GridView)), initialGridRect);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('cloud-cover-/Comic/Folder0/'))),
+      initialCoverRect,
+    );
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('cloud-home-next')))
+          .onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(find.byKey(const Key('cloud-home-next')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.byKey(const Key('cloud-home-page-number'))).data,
+      startsWith('2 /'),
+    );
+    expect(
+      tester.widget<LinearProgressIndicator>(progressKey).value,
+      closeTo(.25, .001),
+    );
+
+    controller.progress = const CloudHomeImportProgress(
+      total: 4,
+      completed: 2,
+      failed: 0,
+    );
+    controller.notifyListeners();
+    await tester.pump();
+    expect(
+      tester.widget<LinearProgressIndicator>(progressKey).value,
+      closeTo(.5, .001),
+    );
+    expect(tester.getRect(find.byType(GridView)), initialGridRect);
+
+    await tester.tap(find.text('Folder6'));
+    await tester.pumpAndSettle();
+    expect(controller.openedDirectories, ['/Comic/Folder6/']);
+    expect(controller.directory, '/Comic/Folder6/');
+    controller.gate!.complete();
     await tester.pumpAndSettle();
   });
 
@@ -376,6 +939,33 @@ void main() {
       expect(controller.directory, '/Comic/');
     },
   );
+
+  testWidgets('single-book folder opens the contained archive path', (
+    tester,
+  ) async {
+    final controller = _BrowserController()
+      ..resolvedKind = CloudHomeItemKind.comicFile
+      ..resolvedComicEntry = const RemoteEntry(
+        name: 'book.cbz',
+        path: '/Comic/Folder0/book.cbz',
+        isDirectory: false,
+      );
+    (CloudHomeItem, String)? opened;
+    await _show(
+      tester,
+      controller,
+      onOpenComic: (item, id) => opened = (item, id),
+    );
+
+    await tester.tap(find.text('Folder0'));
+    await tester.pumpAndSettle();
+
+    expect(opened?.$1.path, '/Comic/Folder0/');
+    expect(opened?.$1.comicPath, '/Comic/Folder0/book.cbz');
+    expect(opened?.$2, 'canonical:/Comic/Folder0/book.cbz');
+    expect(controller.openedDirectories, isEmpty);
+    expect(controller.directory, '/Comic/');
+  });
 
   testWidgets('changing directory discards an obsolete recognition result', (
     tester,
@@ -833,6 +1423,84 @@ const _demoLibrary = RemoteLibrary(
   name: 'Demo library',
 );
 
+CloudHomeItem _testFolderItem(
+  String name,
+  String path, {
+  required String eTag,
+}) => CloudHomeItem(
+  entry: RemoteEntry(name: name, path: path, isDirectory: true, eTag: eTag),
+  kind: CloudHomeItemKind.directory,
+);
+
+CloudHomeItem _leafItem({
+  required String name,
+  required String path,
+  required CloudHomeItemKind kind,
+  String? displayName,
+}) => CloudHomeItem(
+  entry: RemoteEntry(
+    name: name,
+    path: path,
+    isDirectory:
+        kind == CloudHomeItemKind.directory ||
+        kind == CloudHomeItemKind.imageComic ||
+        kind == CloudHomeItemKind.pdfCollection,
+  ),
+  kind: kind,
+  displayName: displayName,
+);
+
+Future<void> _showLeafShelf(
+  WidgetTester tester,
+  _BrowserController controller, {
+  required double textScale,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(674, 896);
+  await tester.pumpWidget(
+    MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(
+          context,
+        ).copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: Row(
+          children: [
+            const SizedBox(width: 72, child: ColoredBox(color: Colors.black12)),
+            Expanded(
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 92,
+                    child: Builder(
+                      builder: (context) => Align(
+                        alignment: Alignment.bottomRight,
+                        child: IconButton(
+                          key: const Key('open-cloud-settings-test'),
+                          tooltip: 'Configure Cloud Home',
+                          icon: const Icon(Icons.settings_outlined),
+                          onPressed: () => showCloudHomeSettings(
+                            context,
+                            controller: controller,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: HomePage(cloudController: controller)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 class _BrowserController extends CloudHomeController {
   bool mounted = true;
   List<RemoteLibrary> availableLibraries = const [_demoLibrary];
@@ -873,16 +1541,19 @@ class _BrowserController extends CloudHomeController {
 
   String current = '/Comic/';
   final preloads = <({int start, int count})>[];
+  final preloadTargets = <List<String>>[];
   final overrides = <String, CloudHomeDirectoryOverride>{};
   Completer<void>? gate;
   Completer<CloudHomeItem?>? resolveGate;
   CloudHomeItemKind? resolvedKind;
+  RemoteEntry? resolvedComicEntry;
+  CloudHomeImportProgress? progress;
 
   @override
   Future<CloudHomeItem?> resolveItemForOpen(CloudHomeItem item) async =>
       resolveGate != null
       ? await resolveGate!.future
-      : item.copyWith(kind: resolvedKind);
+      : item.copyWith(kind: resolvedKind, comicEntry: resolvedComicEntry);
 
   @override
   Future<void> initialize() async {}
@@ -894,6 +1565,8 @@ class _BrowserController extends CloudHomeController {
   String get directory => current;
   @override
   String get sourceKey => 'test-cloud-home';
+  @override
+  CloudHomeImportProgress? get importProgress => progress;
   @override
   bool get canGoUp => current != '/Comic/';
   @override
@@ -938,6 +1611,9 @@ class _BrowserController extends CloudHomeController {
   @override
   Future<void> preload({required int start, required int count}) async {
     preloads.add((start: start, count: count));
+    preloadTargets.add(
+      items.skip(start).take(count).map((item) => item.path).toList(),
+    );
     await gate?.future;
   }
 

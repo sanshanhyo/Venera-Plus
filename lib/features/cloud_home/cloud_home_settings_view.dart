@@ -5,6 +5,7 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import 'cloud_home_controller.dart';
+import 'cloud_home_preferences.dart';
 
 String cloudHomeLibrarySummary() {
   final mount = readCloudHomeMount();
@@ -39,8 +40,6 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
   late final CloudHomeController _controller;
   String? _libraryId;
   String? _directory;
-  late bool _volumeKeys;
-  late bool _reverseKeys;
   bool _saving = false;
   String? _error;
 
@@ -66,8 +65,6 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
         )) {
       _directory = null;
     }
-    _volumeKeys = appdata.settings['homeCloudVolumeKeys'] != false;
-    _reverseKeys = appdata.settings['homeCloudReverseVolumeKeys'] == true;
   }
 
   @override
@@ -88,8 +85,6 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
         await _controller.bindLibrary(_libraryId!, directory: _directory);
         appdata.settings['homeView'] = 'cloud';
       }
-      appdata.settings['homeCloudVolumeKeys'] = _volumeKeys;
-      appdata.settings['homeCloudReverseVolumeKeys'] = _reverseKeys;
       await appdata.saveData(false);
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
@@ -120,6 +115,24 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
     );
     if (mounted && selected != null) {
       setState(() => _directory = selected.directory);
+    }
+  }
+
+  Future<void> _setSubtitleMode(CloudHomeSubtitleMode? mode) async {
+    if (mode == null) return;
+    try {
+      await setCloudHomeSubtitleMode(mode);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  Future<void> _setLayoutMode(CloudHomeLayoutMode? mode) async {
+    if (mode == null) return;
+    try {
+      await setCloudHomeLayoutMode(mode);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
     }
   }
 
@@ -199,25 +212,51 @@ class _CloudHomeSettingsState extends State<_CloudHomeSettings> {
                           : () => _chooseDirectory(library),
                     ),
                   ],
-                  const Divider(),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('Use volume keys in Cloud Home'.tl),
-                    subtitle: Text(
-                      'Volume up: previous page. Volume down: next page.'.tl,
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<CloudHomeSubtitleMode>(
+                    key: const Key('cloud-home-subtitle-mode'),
+                    initialValue: cloudHomeSubtitleMode,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: 'Card subtitle'.tl,
+                      helperText: 'Applies immediately'.tl,
                     ),
-                    value: _volumeKeys,
-                    onChanged: _saving
-                        ? null
-                        : (value) => setState(() => _volumeKeys = value),
+                    items: [
+                      DropdownMenuItem(
+                        value: CloudHomeSubtitleMode.folderName,
+                        child: Text('Folder name'.tl),
+                      ),
+                      DropdownMenuItem(
+                        value: CloudHomeSubtitleMode.fileType,
+                        child: Text('File type'.tl),
+                      ),
+                      DropdownMenuItem(
+                        value: CloudHomeSubtitleMode.parentFolderName,
+                        child: Text('Parent folder name'.tl),
+                      ),
+                    ],
+                    onChanged: _saving ? null : _setSubtitleMode,
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('Reverse Cloud Home volume keys'.tl),
-                    value: _reverseKeys,
-                    onChanged: _saving || !_volumeKeys
-                        ? null
-                        : (value) => setState(() => _reverseKeys = value),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<CloudHomeLayoutMode>(
+                    key: const Key('cloud-home-layout-mode'),
+                    initialValue: cloudHomeLayoutMode,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: 'Shelf display mode'.tl,
+                      helperText: 'Applies immediately'.tl,
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: CloudHomeLayoutMode.paged,
+                        child: Text('Paged'.tl),
+                      ),
+                      DropdownMenuItem(
+                        value: CloudHomeLayoutMode.waterfall,
+                        child: Text('Waterfall'.tl),
+                      ),
+                    ],
+                    onChanged: _saving ? null : _setLayoutMode,
                   ),
                   if (_error != null) ...[
                     const SizedBox(height: 12),

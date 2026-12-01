@@ -63,6 +63,7 @@ class CloudHomeItem {
     this.cover,
     this.bindingToken,
     this.displayName,
+    this.comicEntry,
   });
 
   final RemoteEntry entry;
@@ -71,11 +72,16 @@ class CloudHomeItem {
   final String? cover;
   final String? displayName;
 
+  /// The readable book inside a single-book folder. The entry stays the shelf
+  /// folder so pagination, captions and directory overrides keep their identity.
+  final RemoteEntry? comicEntry;
+
   /// Opaque controller binding identity. It is never persisted or rendered.
   final Object? bindingToken;
 
   String get name => displayName ?? entry.name;
   String get path => entry.path;
+  String get comicPath => comicEntry?.path ?? path;
   bool get isDirectory => entry.isDirectory;
   bool get isReadable =>
       kind == CloudHomeItemKind.comicFile ||
@@ -88,6 +94,7 @@ class CloudHomeItem {
     String? cover,
     Object? bindingToken,
     String? displayName,
+    RemoteEntry? comicEntry,
   }) => CloudHomeItem(
     entry: entry,
     kind: kind ?? this.kind,
@@ -95,6 +102,7 @@ class CloudHomeItem {
     cover: cover ?? this.cover,
     bindingToken: bindingToken ?? this.bindingToken,
     displayName: displayName ?? this.displayName,
+    comicEntry: comicEntry ?? this.comicEntry,
   );
 }
 
@@ -153,6 +161,9 @@ CloudHomeItemKind classifyCloudHomeDirectory(
         files.every((entry) => comicFileExtension(entry.name) == 'pdf')) {
       return CloudHomeItemKind.pdfCollection;
     }
+    if (singleCloudHomeComicEntry(visible) != null) {
+      return CloudHomeItemKind.comicFile;
+    }
     return CloudHomeItemKind.directory;
   }
   if (directories.isEmpty &&
@@ -160,7 +171,17 @@ CloudHomeItemKind classifyCloudHomeDirectory(
       files.every((entry) => comicFileExtension(entry.name) == 'pdf')) {
     return CloudHomeItemKind.pdfCollection;
   }
+  if (singleCloudHomeComicEntry(visible) != null) {
+    return CloudHomeItemKind.comicFile;
+  }
   return CloudHomeItemKind.directory;
+}
+
+RemoteEntry? singleCloudHomeComicEntry(Iterable<RemoteEntry> entries) {
+  final visible = entries.where(isVisibleCloudHomeEntry).toList();
+  if (visible.length != 1) return null;
+  final entry = visible.single;
+  return !entry.isDirectory && isCloudHomeComicFile(entry.name) ? entry : null;
 }
 
 List<CloudHomeItem> cloudHomeItems(Iterable<RemoteEntry> entries) {

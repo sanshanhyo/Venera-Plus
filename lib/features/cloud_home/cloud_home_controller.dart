@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/metadata/metadata.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import 'cloud_home_cache.dart';
+import 'cloud_home_cover_cache.dart';
 import 'cloud_home_models.dart';
 import 'cloud_home_source.dart';
 
@@ -23,6 +27,21 @@ export 'cloud_home_source.dart'
 
 const _overridesSetting = 'homeRemoteDirectoryOverrides';
 
+@immutable
+class CloudHomeImportProgress {
+  const CloudHomeImportProgress({
+    required this.total,
+    required this.completed,
+    required this.failed,
+  });
+
+  final int total;
+  final int completed;
+  final int failed;
+
+  bool get isRunning => completed < total;
+}
+
 /// Direct-directory home browser. The view owns screen pagination and asks
 /// [preload] for its visible and next screen, rather than recursively indexing
 /// the library. Reading IDs come from the imported library, preserving legacy
@@ -31,11 +50,13 @@ class CloudHomeController extends ChangeNotifier {
   CloudHomeController({
     RemoteStorageAccounts? accounts,
     CloudHomeDirectoryCache? cache,
+    CloudHomeCoverCache? coverCache,
     RemoteFileStore Function(String accountId)? storeFactory,
     Future<String> Function(RemoteLibrary library)? ensureSource,
     Future<String?> Function(String sourceKey, String path)? preloadComic,
   }) : _accounts = accounts ?? RemoteStorageAccounts.instance,
        _cache = cache ?? CloudHomeDirectoryCache(),
+       _coverCache = coverCache ?? CloudHomeCoverCache(),
        _storeFactory = storeFactory,
        _ensureSource = ensureSource,
        _preloadComic = preloadComic {
@@ -47,6 +68,7 @@ class CloudHomeController extends ChangeNotifier {
 
   final RemoteStorageAccounts _accounts;
   final CloudHomeDirectoryCache _cache;
+  final CloudHomeCoverCache _coverCache;
   final RemoteFileStore Function(String)? _storeFactory;
   final Future<String> Function(RemoteLibrary)? _ensureSource;
   final Future<String?> Function(String, String)? _preloadComic;
@@ -57,11 +79,15 @@ class CloudHomeController extends ChangeNotifier {
   final _memory = <String, CloudHomeDirectorySnapshot>{};
   final _listings = <String, _CloudHomeListing>{};
   final _kinds = <String, CloudHomeItemKind>{};
+  final _comicEntries = <String, RemoteEntry>{};
   final _counts = <String, int>{};
   final _covers = <String, String>{};
   final _originalCovers = <String, String>{};
-  final _detailsReady = <String>{};
+  final _detailsReady = <String, String>{};
+  final _pendingCovers = <String, ({String version, String cover})>{};
   final _invalidatedDirectories = <String>{};
+  final _cachedCoverRecords = <String, CloudHomeCachedCover>{};
+  final _invalidatedCovers = <String>{};
 
   RemoteLocation? _location;
   CloudHomeLibraryMount? _mount;
@@ -82,6 +108,10 @@ class CloudHomeController extends ChangeNotifier {
   int _navigationGeneration = 0;
   int _preloadGeneration = 0;
   int _listingEpoch = 0;
+  int _metadataGeneration = 0;
+  int _importGeneration = 0;
+  CloudHomeImportProgress? _importProgress;
+  Future<void>? _importFuture;
   String? _preloadSignature;
   Object _bindingToken = Object();
   String _accountSignature = '';
@@ -122,6 +152,9 @@ class CloudHomeController extends ChangeNotifier {
   String? get error => _error;
   DateTime? get refreshedAt => _refreshedAt;
   String get sourceKey => _sourceKey;
+  String get _coverScope =>
+      jsonEncode([_sourceKey, _mountedLibrary?.accountId]);
+  CloudHomeImportProgress? get importProgress => _importProgress;
   bool get canGoUp =>
       _mountedLibrary != null &&
       !isVirtualLibraryRoot &&
@@ -198,7 +231,7 @@ class CloudHomeController extends ChangeNotifier {
       directory: normalized,
     );
     await _writeMount(value);
-    await _applyBinding(value);
+    await _applyBinding(value, cacheCovers: true);
   }
 
   Future<void> setCurrentDirectoryAsHome() async {
@@ -269,7 +302,9 @@ class CloudHomeController extends ChangeNotifier {
     final value = readCloudHomeMount();
     if (_mountKey(value) != _mountKey(_mount) ||
         _currentConfigurationSignature(value) != _accountSignature) {
-      unawaited(_applyBinding(value, preserveDirectory: true));
+      unawaited(
+        _applyBinding(value, preserveDirectory: true, cacheCovers: true),
+      );
     } else {
       _rebuildItems();
       // An unmounted settings dialog also needs to see newly imported libraries.
@@ -281,7 +316,9 @@ class CloudHomeController extends ChangeNotifier {
     if (_disposed || _mount == null) return;
     final signature = _currentConfigurationSignature(_mount);
     if (signature != _accountSignature) {
-      unawaited(_applyBinding(_mount, preserveDirectory: true));
+      unawaited(
+        _applyBinding(_mount, preserveDirectory: true, cacheCovers: true),
+      );
     }
   }
 
@@ -361,6 +398,7 @@ class CloudHomeController extends ChangeNotifier {
   Future<void> _applyBinding(
     CloudHomeLibraryMount? value, {
     bool preserveDirectory = false,
+    bool cacheCovers = false,
   }) async {
     if (_disposed) return;
     final previousDirectory = _directory;
@@ -368,6 +406,7 @@ class CloudHomeController extends ChangeNotifier {
     final previousSourceKey = _sourceKey;
     final previousLibraryRoot = _activeLibraryRoot;
     final generation = ++_bindingGeneration;
+    _cancelImport();
     _bindingToken = Object();
     _navigationGeneration++;
     _preloadGeneration++;
@@ -409,11 +448,15 @@ class CloudHomeController extends ChangeNotifier {
     _memory.clear();
     _listings.clear();
     _kinds.clear();
+    _comicEntries.clear();
     _counts.clear();
     _covers.clear();
     _originalCovers.clear();
     _detailsReady.clear();
+    _pendingCovers.clear();
     _invalidatedDirectories.clear();
+    _cachedCoverRecords.clear();
+    _invalidatedCovers.clear();
     _error = _mount != null && _mountedLibrary == null
         ? 'Comic library is unavailable'
         : null;
@@ -435,6 +478,9 @@ class CloudHomeController extends ChangeNotifier {
         _showLibraryRoot();
       } else {
         await _loadDirectory(_directory);
+      }
+      if (cacheCovers && _initialized && _bindingIsCurrent(generation)) {
+        unawaited(cacheCurrentDirectory());
       }
     } catch (error) {
       if (!_bindingIsCurrent(generation)) return;
@@ -485,15 +531,39 @@ class CloudHomeController extends ChangeNotifier {
 
   Future<void> refresh() async {
     if (_disposed || _location == null) return;
+    final binding = _bindingGeneration;
+    final navigation = _navigationGeneration;
+    final coverScope = _coverScope;
+    final entries = List<CloudHomeItem>.of(_items);
+    _cancelImport();
+    _preloadGeneration++;
+    _preloadSignature = null;
     _listingEpoch++;
+    for (final item in entries) {
+      _invalidatedCovers.add(item.path);
+      _cachedCoverRecords.remove(item.path);
+      _detailsReady.remove(item.path);
+      _pendingCovers.remove(item.path);
+      _covers.remove(item.path);
+      try {
+        await _coverCache.remove(coverScope, item.path);
+      } catch (_) {
+        // The in-memory invalidation still forces a fresh thumbnail attempt.
+      }
+      if (!_bindingIsCurrent(binding) || !_navigationIsCurrent(navigation)) {
+        return;
+      }
+    }
     for (final item in _items.where((item) => item.isDirectory)) {
       final path = normalizeRemoteDirectory(item.path);
       _invalidatedDirectories.add(path);
       _memory.remove(path);
       _kinds.remove(path);
+      _comicEntries.remove(path);
       _counts.remove(path);
       _covers.remove(item.path);
       _detailsReady.remove(item.path);
+      _pendingCovers.remove(item.path);
     }
     if (_store == null) {
       await _applyBinding(_mount, preserveDirectory: true);
@@ -513,6 +583,7 @@ class CloudHomeController extends ChangeNotifier {
   void _showLibraryRoot() {
     final library = _mountedLibrary;
     if (library == null || _disposed) return;
+    _cancelImport();
     _navigationGeneration++;
     _preloadGeneration++;
     _preloadSignature = null;
@@ -539,12 +610,14 @@ class CloudHomeController extends ChangeNotifier {
       !_disposed && generation == _navigationGeneration;
 
   Future<void> _loadDirectory(String path) async {
+    _cancelImport();
     final generation = ++_navigationGeneration;
     _preloadGeneration++;
     _preloadSignature = null;
     _work.discardObsolete();
     _detailWork.discardObsolete();
     _detailsReady.clear();
+    _pendingCovers.clear();
     final sameDirectory = path == _directory;
     _directory = path;
     if (!sameDirectory) _items = const [];
@@ -579,6 +652,40 @@ class CloudHomeController extends ChangeNotifier {
   }
 
   void _showSnapshot(CloudHomeDirectorySnapshot snapshot) {
+    final previousEntries = {for (final item in _items) item.path: item.entry};
+    for (final entry in snapshot.entries) {
+      final cached = _cachedCoverRecords[entry.path];
+      final previous = previousEntries[entry.path];
+      if ((cached != null &&
+              _entryVersion(cached.entry) != _entryVersion(entry)) ||
+          (previous != null &&
+              _entryVersion(previous) != _entryVersion(entry))) {
+        _invalidatedCovers.add(entry.path);
+        _cachedCoverRecords.remove(entry.path);
+        _detailsReady.remove(entry.path);
+        _pendingCovers.remove(entry.path);
+        _covers.remove(entry.path);
+      }
+    }
+    final previousDirectories = {
+      for (final item in _items)
+        if (item.isDirectory) item.path: item.entry,
+    };
+    for (final entry in snapshot.entries.where((entry) => entry.isDirectory)) {
+      final previous = previousDirectories[entry.path];
+      if (previous == null || _entryVersion(previous) == _entryVersion(entry)) {
+        continue;
+      }
+      final path = normalizeRemoteDirectory(entry.path);
+      _invalidatedDirectories.add(path);
+      _listings.remove(path);
+      _memory.remove(path);
+      _kinds.remove(path);
+      _comicEntries.remove(path);
+      _counts.remove(path);
+      _detailsReady.remove(entry.path);
+      _pendingCovers.remove(entry.path);
+    }
     _rememberKind(_directory, snapshot.entries);
     _refreshedAt = snapshot.at;
     _items = _decorate(snapshot.entries);
@@ -587,15 +694,19 @@ class CloudHomeController extends ChangeNotifier {
   List<CloudHomeItem> _decorate(Iterable<RemoteEntry> entries) =>
       List.unmodifiable(
         cloudHomeItems(entries).map((item) {
+          final comicEntry = item.isDirectory
+              ? _comicEntryFor(item.path)
+              : null;
           final binding = _metadataStore?.find(
             _sourceKey,
-            comicIdFor(item.path),
+            comicIdFor(comicEntry?.path ?? item.path),
           );
           final cachedCover = _covers[item.path];
           return item.copyWith(
             kind: item.isDirectory ? _kind(item.path) : item.kind,
             fileCount: _counts[normalizeRemoteDirectory(item.path)],
             bindingToken: _bindingToken,
+            comicEntry: comicEntry,
             displayName: binding?.result.title,
             cover: binding == null
                 ? (cachedCover?.startsWith('$metadataCoverScheme:') == true
@@ -608,8 +719,11 @@ class CloudHomeController extends ChangeNotifier {
 
   void _metadataChanged() {
     if (_disposed) return;
+    _metadataGeneration++;
     _detailsReady.clear();
+    _pendingCovers.clear();
     _preloadSignature = null;
+    _detailWork.discardObsolete();
     _rebuildItems();
   }
 
@@ -624,6 +738,12 @@ class CloudHomeController extends ChangeNotifier {
               updated[index].kind != _items[index].kind ||
               updated[index].name != _items[index].name ||
               updated[index].cover != _items[index].cover ||
+              updated[index].comicPath != _items[index].comicPath ||
+              (updated[index].comicEntry != null &&
+                  _entryVersion(updated[index].comicEntry!) !=
+                      _entryVersion(
+                        _items[index].comicEntry ?? _items[index].entry,
+                      )) ||
               updated[index].fileCount != _items[index].fileCount,
         );
     if (changed) {
@@ -696,6 +816,9 @@ class CloudHomeController extends ChangeNotifier {
     }
     final snapshot = _memory[path];
     if (snapshot != null && override == CloudHomeDirectoryOverride.comic) {
+      if (_comicEntries.containsKey(path)) {
+        return _kinds[path] ?? CloudHomeItemKind.directory;
+      }
       if (_kinds[path] == CloudHomeItemKind.imageComic) {
         return CloudHomeItemKind.imageComic;
       }
@@ -716,9 +839,23 @@ class CloudHomeController extends ChangeNotifier {
               ? rootDirectories.contains(path)
               : path == _activeLibraryRoot));
 
+  RemoteEntry? _comicEntryFor(String path) {
+    path = normalizeRemoteDirectory(path);
+    if (_isNavigationRoot(path) ||
+        directoryOverride(path) == CloudHomeDirectoryOverride.folder) {
+      return null;
+    }
+    return _comicEntries[path];
+  }
+
   void _rememberKind(String path, List<RemoteEntry> entries) {
     path = normalizeRemoteDirectory(path);
     _kinds[path] = classifyCloudHomeDirectory(entries);
+    _comicEntries.remove(path);
+    if (_kinds[path] == CloudHomeItemKind.comicFile) {
+      final comic = singleCloudHomeComicEntry(entries);
+      if (comic != null) _comicEntries[path] = comic;
+    }
     _counts[path] = entries
         .where(isVisibleCloudHomeEntry)
         .where(
@@ -738,7 +875,13 @@ class CloudHomeController extends ChangeNotifier {
     if (_disposed || _location == null || _isLoading || count <= 0) return;
     final first = start.clamp(0, _items.length);
     final end = (first + count.clamp(0, 64)).clamp(first, _items.length);
-    final signature = '$_navigationGeneration:$first:$end';
+    final targets = _items.sublist(first, end);
+    final signature = jsonEncode([
+      _navigationGeneration,
+      first,
+      end,
+      for (final item in targets) _entryVersion(item.entry),
+    ]);
     if (_preloadSignature == signature) return;
     _preloadSignature = signature;
     final preloadGeneration = ++_preloadGeneration;
@@ -750,13 +893,94 @@ class CloudHomeController extends ChangeNotifier {
         _bindingIsCurrent(bindingGeneration) &&
         _navigationIsCurrent(navigationGeneration) &&
         preloadGeneration == _preloadGeneration;
-    final targets = _items.sublist(first, end);
     final imageProbeBudget = _CloudHomeProbeBudget(32);
-    await Future.wait([
+    final completed = await Future.wait([
       for (final item in targets)
-        _preloadItem(item, current, imageProbeBudget).catchError((Object _) {}),
+        _preloadItem(item, current, imageProbeBudget, visible: true).then(
+          (_) {
+            if (_bindingIsCurrent(bindingGeneration) &&
+                _navigationIsCurrent(navigationGeneration)) {
+              _rebuildItems();
+            }
+            return true;
+          },
+          onError: (Object _, StackTrace _) {
+            if (_bindingIsCurrent(bindingGeneration) &&
+                _navigationIsCurrent(navigationGeneration)) {
+              _rebuildItems();
+            }
+            return false;
+          },
+        ),
     ]);
-    if (current()) _rebuildItems();
+    if (current()) {
+      // A later visibility/refresh event may retry this window. Publishing a
+      // cover or metadata update never starts an automatic retry loop.
+      if (completed.contains(false)) _preloadSignature = null;
+      _rebuildItems();
+    }
+  }
+
+  /// Caches the direct shelf entries after a mount/import. The producer keeps
+  /// only one entry in flight, leaving foreground directory and visible-window
+  /// work free to use the existing queues. It never recursively indexes folders.
+  Future<void> cacheCurrentDirectory() {
+    if (_disposed || _location == null || _isLoading || isVirtualLibraryRoot) {
+      return Future.value();
+    }
+    final active = _importFuture;
+    if (active != null) return active;
+    final targets = List<CloudHomeItem>.of(
+      _items.where((item) => item.isDirectory || item.isReadable),
+    );
+    final generation = ++_importGeneration;
+    final binding = _bindingGeneration;
+    final navigation = _navigationGeneration;
+    final completion = Completer<void>();
+    _importFuture = completion.future;
+    _importProgress = CloudHomeImportProgress(
+      total: targets.length,
+      completed: 0,
+      failed: 0,
+    );
+    bool current() =>
+        generation == _importGeneration &&
+        _bindingIsCurrent(binding) &&
+        _navigationIsCurrent(navigation);
+    _notify();
+    unawaited(() async {
+      var completed = 0;
+      var failed = 0;
+      try {
+        for (final item in targets) {
+          if (!current()) break;
+          try {
+            await _preloadItem(item, current, _CloudHomeProbeBudget(32));
+          } catch (_) {
+            if (current()) failed++;
+          }
+          if (!current()) break;
+          completed++;
+          _rebuildItems();
+          _importProgress = CloudHomeImportProgress(
+            total: targets.length,
+            completed: completed,
+            failed: failed,
+          );
+          _notify();
+        }
+      } finally {
+        if (generation == _importGeneration) _importFuture = null;
+        completion.complete();
+      }
+    }());
+    return completion.future;
+  }
+
+  void _cancelImport() {
+    _importGeneration++;
+    _importFuture = null;
+    _importProgress = null;
   }
 
   /// Resolves a tapped directory before navigation without waiting for covers
@@ -776,8 +1000,16 @@ class CloudHomeController extends ChangeNotifier {
     if (!item.isDirectory || _isNavigationRoot(item.path)) return item;
     final binding = _bindingGeneration;
     final navigation = _navigationGeneration;
+    final version = _entryVersion(item.entry);
     bool current() =>
-        _bindingIsCurrent(binding) && _navigationIsCurrent(navigation);
+        _bindingIsCurrent(binding) &&
+        _navigationIsCurrent(navigation) &&
+        _items.any(
+          (candidate) =>
+              candidate.path == item.path &&
+              _entryVersion(candidate.entry) == version,
+        );
+    if (!current()) return null;
     try {
       await _resolveDirectory(
         item.path,
@@ -790,11 +1022,7 @@ class CloudHomeController extends ChangeNotifier {
     }
     if (!current()) return null;
     _rebuildItems();
-    return item.copyWith(
-      kind: _kind(item.path),
-      fileCount: _counts[normalizeRemoteDirectory(item.path)],
-      cover: _covers[item.path],
-    );
+    return _decorate([item.entry]).single;
   }
 
   Future<void> _resolveDirectory(
@@ -802,10 +1030,15 @@ class CloudHomeController extends ChangeNotifier {
     bool Function() current,
     _CloudHomeProbeBudget imageProbeBudget, {
     bool foreground = false,
+    bool refresh = false,
   }) async {
+    final refreshListing =
+        refresh ||
+        _invalidatedDirectories.contains(normalizeRemoteDirectory(path));
     final snapshot = await _list(
       path,
       foreground: foreground,
+      refresh: refreshListing,
       isCurrent: current,
     );
     if (!current()) return;
@@ -829,6 +1062,7 @@ class CloudHomeController extends ChangeNotifier {
         final childSnapshot = await _list(
           child.path,
           foreground: foreground,
+          refresh: refreshListing,
           isCurrent: current,
         );
         if (!current()) return;
@@ -845,63 +1079,312 @@ class CloudHomeController extends ChangeNotifier {
         _kinds[normalizeRemoteDirectory(path)] = CloudHomeItemKind.imageComic;
       }
     }
+    if (_kind(path) != CloudHomeItemKind.directory ||
+        directoryOverride(path) != CloudHomeDirectoryOverride.automatic ||
+        children.length != 1 ||
+        directories.length != 1 ||
+        !imageProbeBudget.take(1)) {
+      return;
+    }
+    final child = directories.single;
+    await _resolveDirectory(
+      child.path,
+      current,
+      imageProbeBudget,
+      foreground: foreground,
+      refresh: refreshListing,
+    );
+    if (!current()) return;
+    final childKind = _kind(child.path);
+    if (childKind == CloudHomeItemKind.directory ||
+        childKind == CloudHomeItemKind.unsupported) {
+      return;
+    }
+    final normalized = normalizeRemoteDirectory(path);
+    _kinds[normalized] = childKind;
+    _comicEntries[normalized] = _comicEntryFor(child.path) ?? child;
+    _counts[normalized] = _counts[normalizeRemoteDirectory(child.path)] ?? 1;
+  }
+
+  static String _entryVersion(RemoteEntry entry) => jsonEncode([
+    entry.path,
+    entry.isDirectory,
+    entry.size,
+    entry.modifiedAt,
+    entry.eTag,
+  ]);
+
+  Future<bool> _restoreCachedCover(
+    CloudHomeItem item,
+    bool Function() current,
+  ) async {
+    if (_invalidatedCovers.contains(item.path)) return false;
+    final scope = _coverScope;
+    if (item.isDirectory &&
+        (_isNavigationRoot(item.path) ||
+            directoryOverride(item.path) ==
+                CloudHomeDirectoryOverride.folder)) {
+      return false;
+    }
+    final record =
+        _cachedCoverRecords[item.path] ??
+        await _coverCache.read(scope, item.entry);
+    if (!current() || record == null) return false;
+    if (_entryVersion(record.entry) != _entryVersion(item.entry)) {
+      _invalidatedCovers.add(item.path);
+      return false;
+    }
+    final resolved = _comicEntryFor(item.path);
+    if (resolved != null &&
+        _entryVersion(resolved) !=
+            _entryVersion(record.comicEntry ?? record.entry)) {
+      _invalidatedCovers.add(item.path);
+      return false;
+    }
+    if (item.isDirectory &&
+        _kinds.containsKey(normalizeRemoteDirectory(item.path)) &&
+        _kind(item.path) != record.kind) {
+      _invalidatedCovers.add(item.path);
+      return false;
+    }
+    _cachedCoverRecords[item.path] = record;
+    if (item.isDirectory) {
+      final path = normalizeRemoteDirectory(item.path);
+      _kinds[path] = record.kind;
+      if (record.comicEntry != null) _comicEntries[path] = record.comicEntry!;
+      if (record.fileCount != null) _counts[path] = record.fileCount!;
+    }
+    final target = record.comicEntry ?? item.entry;
+    final metadata = _metadataStore?.find(_sourceKey, comicIdFor(target.path));
+    if (metadata != null && _metadataStore?.coverKey(metadata) != null) {
+      return false;
+    }
+    final file = await CacheManager().findCache(record.cacheKey);
+    if (!current()) return false;
+    Uint8List? bytes;
+    if (file != null) {
+      try {
+        bytes = await file.readAsBytes();
+      } catch (_) {
+        // Cache eviction can race a lookup and should allow a normal reload.
+      }
+    }
+    if (!current()) return false;
+    if (bytes == null ||
+        sha256.convert(bytes).toString() != record.contentDigest) {
+      await CacheManager().delete(record.cacheKey);
+      await _coverCache.remove(scope, item.path);
+      if (!current()) return false;
+      _cachedCoverRecords.remove(item.path);
+      _detailsReady.remove(item.path);
+      if (_covers[item.path]?.startsWith('file://') == true) {
+        _covers.remove(item.path);
+      }
+      return false;
+    }
+    _covers[item.path] = 'file://${file!.path}';
+    _detailsReady[item.path] = jsonEncode([
+      _entryVersion(item.entry),
+      _entryVersion(target),
+    ]);
+    return true;
+  }
+
+  Future<void> _cacheCoverBytes(
+    CloudHomeItem item,
+    RemoteEntry target,
+    String cover,
+    Uint8List bytes,
+    String? sourceCacheKey,
+    bool Function() current,
+  ) async {
+    ui.Codec? codec;
+    try {
+      codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: 512,
+        allowUpscaling: false,
+      );
+      final frame = await codec.getNextFrame();
+      frame.image.dispose();
+    } catch (_) {
+      if (sourceCacheKey != null) await CacheManager().delete(sourceCacheKey);
+      rethrow;
+    } finally {
+      codec?.dispose();
+    }
+    if (!current()) return;
+    if (cover.startsWith('$metadataCoverScheme:')) return;
+    final scope = _coverScope;
+    final key = CloudHomeCoverCache.thumbnailKey(
+      scope,
+      item.entry,
+      target.path == item.path ? null : target,
+    );
+    await CacheManager().writeCache(key, bytes);
+    if (!current()) return;
+    final record = CloudHomeCachedCover(
+      entry: item.entry,
+      comicEntry: target.path == item.path ? null : target,
+      kind: item.isDirectory ? _kind(item.path) : item.kind,
+      cacheKey: key,
+      contentDigest: sha256.convert(bytes).toString(),
+      fileCount: _counts[normalizeRemoteDirectory(item.path)],
+    );
+    await _coverCache.write(scope, record, isCurrent: current);
+    if (current()) {
+      _cachedCoverRecords[item.path] = record;
+      _invalidatedCovers.remove(item.path);
+    }
   }
 
   Future<void> _preloadItem(
     CloudHomeItem item,
     bool Function() current,
-    _CloudHomeProbeBudget imageProbeBudget,
-  ) async {
+    _CloudHomeProbeBudget imageProbeBudget, {
+    bool visible = false,
+  }) async {
     if (!current()) return;
+    var file = item.entry;
+    final shelfVersion = _entryVersion(file);
+    final binding = _bindingGeneration;
+    final navigation = _navigationGeneration;
+    final metadata = _metadataGeneration;
+    final listingEpoch = _listingEpoch;
+    bool valid() =>
+        _bindingIsCurrent(binding) &&
+        _navigationIsCurrent(navigation) &&
+        metadata == _metadataGeneration &&
+        listingEpoch == _listingEpoch &&
+        _items.any(
+          (candidate) =>
+              candidate.path == item.path &&
+              _entryVersion(candidate.entry) == shelfVersion,
+        );
+    bool currentItem() => current() && valid();
+
+    if (await _restoreCachedCover(item, currentItem)) return;
+    if (!currentItem()) return;
+
     var readable = item.isReadable;
-    final file = item.entry;
     if (item.isDirectory) {
-      await _resolveDirectory(item.path, current, imageProbeBudget);
+      await _resolveDirectory(item.path, currentItem, imageProbeBudget);
       readable = const {
+        CloudHomeItemKind.comicFile,
         CloudHomeItemKind.imageComic,
         CloudHomeItemKind.pdfCollection,
       }.contains(_kind(item.path));
+      file = _comicEntryFor(item.path) ?? file;
     }
-    if (!readable || !current() || _detailsReady.contains(item.path)) return;
+    if (!currentItem()) return;
+    if (!readable) {
+      // A successfully reclassified ordinary folder has no comic cover.
+      _detailsReady.remove(item.path);
+      _pendingCovers.remove(item.path);
+      _covers.remove(item.path);
+      return;
+    }
+    final version = jsonEncode([shelfVersion, _entryVersion(file)]);
+    if (_detailsReady[item.path] == version) return;
     final key = _sourceKey;
-    final cover = await _detailWork.run(
-      () =>
-          RemoteReadContext(priority: RemoteReadPriority.preload).run(() async {
-            if (_preloadComic != null) return _preloadComic(key, file.path);
+    await _detailWork.run<void>(
+      () => RemoteReadContext(priority: RemoteReadPriority.preload).run(
+        () async {
+          // A replacement window may have queued this same entry while an
+          // earlier request was still running. Reuse any result it completed.
+          if (!currentItem() || _detailsReady[item.path] == version) return;
+          if (_preloadComic != null) {
+            final cover = await _preloadComic(key, file.path);
+            if (!valid()) return;
+            _detailsReady[item.path] = version;
+            _pendingCovers.remove(item.path);
+            if (cover?.isNotEmpty == true) {
+              _covers[item.path] = cover!;
+            } else {
+              _covers.remove(item.path);
+            }
+            return;
+          }
+
+          final pending = _pendingCovers[item.path];
+          String cover;
+          if (pending?.version == version) {
+            cover = pending!.cover;
+          } else {
             await RemoteLibraryEngines.find(
               key,
             )?.prepareDirectoryBrowserEntry(file);
-            if (!current()) return null;
+            if (!currentItem()) return;
             final source = ComicSource.find(key);
             final id = comicIdFor(file.path);
             final result = await source?.loadComicInfo?.call(id);
-            if (result == null || result.error) return null;
-            if (current()) {
-              _originalCovers[item.path] = MetadataStore.originalDetails(
-                result.data,
-              ).cover;
+            if (!valid()) return;
+            if (result == null || result.error) {
+              throw StateError(
+                result?.errorMessage ?? 'Comic details unavailable',
+              );
             }
-            final cover = result.data.cover;
-            if (cover.isNotEmpty && current()) {
-              try {
-                await for (final _ in ImageDownloader.loadThumbnail(
-                  cover,
-                  key,
-                  id,
-                )) {
-                  if (!current()) break;
-                }
-              } catch (_) {
-                // A cover failure does not invalidate the parsed file/metadata.
+            _originalCovers[item.path] = MetadataStore.originalDetails(
+              result.data,
+            ).cover;
+            cover = result.data.cover;
+            if (cover.isEmpty) {
+              // A successful detail response can legitimately have no cover.
+              _detailsReady[item.path] = version;
+              _pendingCovers.remove(item.path);
+              _covers.remove(item.path);
+              return;
+            }
+            _pendingCovers[item.path] = (version: version, cover: cover);
+          }
+          if (!currentItem()) return;
+
+          Uint8List? downloaded;
+          String? downloadedCacheKey;
+          try {
+            await for (final progress in ImageDownloader.loadThumbnail(
+              cover,
+              key,
+              comicIdFor(file.path),
+              null,
+              _invalidatedCovers.contains(item.path),
+            )) {
+              if (progress.imageBytes?.isNotEmpty == true) {
+                downloaded = progress.imageBytes;
+                downloadedCacheKey = progress.diskCacheKey;
               }
+              if (!currentItem()) break;
             }
-            return cover;
-          }),
-      isCurrent: current,
+            if (!valid()) return;
+            if (downloaded == null) {
+              if (!current()) return;
+              throw StateError('Comic cover download did not complete');
+            }
+            await _cacheCoverBytes(
+              item,
+              file,
+              cover,
+              downloaded,
+              downloadedCacheKey,
+              valid,
+            );
+            if (!valid()) return;
+          } catch (_) {
+            if (valid()) {
+              // Retain successful details and any previously warmed cover. The
+              // next window event retries the thumbnail without parsing again.
+              _covers.putIfAbsent(item.path, () => cover);
+            }
+            rethrow;
+          }
+          _covers[item.path] = cover;
+          _detailsReady[item.path] = version;
+          _pendingCovers.remove(item.path);
+        },
+      ),
+      isCurrent: currentItem,
+      foreground: visible,
     );
-    if (!current()) return;
-    _detailsReady.add(item.path);
-    if (cover?.isNotEmpty == true) _covers[item.path] = cover!;
   }
 
   Future<CloudHomeDirectorySnapshot> _list(
@@ -913,16 +1396,27 @@ class CloudHomeController extends ChangeNotifier {
     path = normalizeRemoteDirectory(path);
     final binding = _bindingGeneration;
     final epoch = _listingEpoch;
+    final refreshDirectory = refresh || _invalidatedDirectories.contains(path);
     final store = _store;
     if (store == null) throw StateError('Cloud storage account is unavailable');
     final pending = _listings[path];
     if (pending != null && pending.epoch == epoch) {
       if (foreground) pending.foreground = true;
-      pending.isCurrent = isCurrent;
+      pending.addConsumer(isCurrent);
       try {
-        return await pending.future;
+        final snapshot = await pending.future;
+        if (!_bindingIsCurrent(binding) ||
+            epoch != _listingEpoch ||
+            isCurrent?.call() == false) {
+          throw const _CloudHomeObsolete();
+        }
+        return snapshot;
       } on _CloudHomeObsolete {
-        if (!_bindingIsCurrent(binding) || isCurrent?.call() == false) rethrow;
+        if (!_bindingIsCurrent(binding) ||
+            epoch != _listingEpoch ||
+            isCurrent?.call() == false) {
+          rethrow;
+        }
         if (identical(_listings[path], pending)) _listings.remove(path);
         return _list(
           path,
@@ -932,9 +1426,13 @@ class CloudHomeController extends ChangeNotifier {
         );
       }
     }
-    if (!refresh && !_invalidatedDirectories.contains(path)) {
+    if (!refreshDirectory) {
       final cached = _memory[path] ?? await _cache.read(_sourceKey, path);
-      if (!_bindingIsCurrent(binding)) throw const _CloudHomeObsolete();
+      if (!_bindingIsCurrent(binding) ||
+          epoch != _listingEpoch ||
+          isCurrent?.call() == false) {
+        throw const _CloudHomeObsolete();
+      }
       if (cached != null &&
           DateTime.now().difference(cached.at) < const Duration(minutes: 5)) {
         _memory[path] = cached;
@@ -958,41 +1456,45 @@ class CloudHomeController extends ChangeNotifier {
       epoch: epoch,
     );
     _listings[path] = listing;
+    bool ownsListing() =>
+        _bindingIsCurrent(binding) &&
+        epoch == _listingEpoch &&
+        identical(_listings[path], listing);
     listing.future = _work
         .run(
           () async {
-            final entries = await store.list(path, refresh: refresh);
+            final entries = await store.list(path, refresh: refreshDirectory);
+            if (!ownsListing()) throw const _CloudHomeObsolete();
             final snapshot = CloudHomeDirectorySnapshot(
               entries: _directEntries(path, entries),
               at: DateTime.now(),
             );
-            if (_bindingIsCurrent(binding) && epoch == _listingEpoch) {
-              _memory[path] = snapshot;
-              _invalidatedDirectories.remove(path);
-              try {
-                await _cache.write(
-                  scope,
-                  path,
-                  snapshot,
-                  isCurrent: () =>
-                      _bindingIsCurrent(binding) && epoch == _listingEpoch,
-                );
-              } catch (_) {
-                // A full/read-only cache must not turn a valid listing into failure.
-              }
+            _memory[path] = snapshot;
+            _invalidatedDirectories.remove(path);
+            try {
+              await _cache.write(scope, path, snapshot, isCurrent: ownsListing);
+            } catch (_) {
+              // A full/read-only cache must not turn a valid listing into failure.
             }
+            if (!ownsListing()) throw const _CloudHomeObsolete();
             return snapshot;
           },
           foreground: foreground,
           isForeground: () => listing.foreground,
           isCurrent: () =>
-              _bindingIsCurrent(binding) &&
-              (listing.foreground || listing.isCurrent?.call() != false),
+              ownsListing() &&
+              (listing.foreground || listing.hasCurrentConsumer),
         )
         .whenComplete(() {
           if (identical(_listings[path], listing)) _listings.remove(path);
         });
-    return listing.future;
+    final snapshot = await listing.future;
+    if (!_bindingIsCurrent(binding) ||
+        epoch != _listingEpoch ||
+        isCurrent?.call() == false) {
+      throw const _CloudHomeObsolete();
+    }
+    return snapshot;
   }
 
   static List<RemoteEntry> _directEntries(
@@ -1039,6 +1541,7 @@ class CloudHomeController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _cancelImport();
     _metadataStore?.removeListener(_metadataChanged);
     _bindingGeneration++;
     _navigationGeneration++;
@@ -1060,11 +1563,17 @@ class _CloudHomeListing {
   _CloudHomeListing({
     required this.foreground,
     required this.epoch,
-    this.isCurrent,
-  });
+    bool Function()? isCurrent,
+  }) : _consumers = [isCurrent];
   bool foreground;
   final int epoch;
-  bool Function()? isCurrent;
+  final List<bool Function()?> _consumers;
+
+  void addConsumer(bool Function()? isCurrent) => _consumers.add(isCurrent);
+
+  bool get hasCurrentConsumer =>
+      _consumers.any((isCurrent) => isCurrent?.call() != false);
+
   late Future<CloudHomeDirectorySnapshot> future;
 }
 

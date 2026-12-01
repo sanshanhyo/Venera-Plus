@@ -407,11 +407,18 @@ abstract class ImageDownloader {
     String? sourceKey, [
     String? cid,
     Future<void>? cancelSignal,
+    bool refresh = false,
   ]) {
     const timeout = Duration(seconds: 30);
     final cancelToken = CancelToken();
     final wrapper = _StreamWrapper<ImageDownloadProgress>(
-      _loadThumbnail(url, sourceKey, cid, cancelToken).timeout(
+      _loadThumbnail(
+        url,
+        sourceKey,
+        cid,
+        cancelToken,
+        refresh: refresh,
+      ).timeout(
         timeout,
         onTimeout: (sink) {
           final error = TimeoutException(
@@ -435,8 +442,9 @@ abstract class ImageDownloader {
     String url,
     String? sourceKey,
     String? cid,
-    CancelToken cancelToken,
-  ) async* {
+    CancelToken cancelToken, {
+    bool refresh = false,
+  }) async* {
     try {
       final override = await _thumbnailBytesOverrideResolver?.call(
         url,
@@ -452,7 +460,7 @@ abstract class ImageDownloader {
         return;
       }
       final cacheKey = "$url@$sourceKey${cid != null ? '@$cid' : ''}";
-      final cache = await CacheManager().findCache(cacheKey);
+      final cache = refresh ? null : await CacheManager().findCache(cacheKey);
       if (cancelToken.isCancelled) return;
 
       if (cache != null) {
@@ -461,6 +469,7 @@ abstract class ImageDownloader {
           currentBytes: data.length,
           totalBytes: data.length,
           imageBytes: data,
+          diskCacheKey: cacheKey,
         );
         return;
       }
@@ -481,7 +490,13 @@ abstract class ImageDownloader {
         final coverUrl = await _thumbnailCoverResolver?.call(sourceKey, cid);
         if (cancelToken.isCancelled) return;
         if (coverUrl != null) {
-          yield* _loadThumbnail(coverUrl, sourceKey, null, cancelToken);
+          yield* _loadThumbnail(
+            coverUrl,
+            sourceKey,
+            null,
+            cancelToken,
+            refresh: refresh,
+          );
           return;
         }
       }
@@ -540,6 +555,7 @@ abstract class ImageDownloader {
         currentBytes: buffer.length,
         totalBytes: buffer.length,
         imageBytes: buffer is Uint8List ? buffer : Uint8List.fromList(buffer),
+        diskCacheKey: cacheKey,
       );
     } catch (_) {
       if (cancelToken.isCancelled) return;
