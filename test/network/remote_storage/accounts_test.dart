@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,298 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    '115 Open defaults apply to saved/imported accounts and retain custom values',
+    () async {
+      const saved115 = StorageAccount(
+        id: 'saved-115',
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Saved 115',
+        authorization: {
+          'access_token': 'saved-token',
+          'page_size': 200,
+          'limit_rate': 1,
+          'opaque_config': {'mode': 'preserve'},
+        },
+      );
+      final saved = await storage.save(saved115);
+      expect(saved.authorization, {
+        'access_token': 'saved-token',
+        'page_size': 500,
+        'limit_rate': 1,
+        'opaque_config': {'mode': 'preserve'},
+      });
+
+      const imported115 = StorageAccount(
+        id: 'imported-115',
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Imported 115',
+        authorization: {
+          'access_token': 'imported-token',
+          'page_size': 0,
+          'limit_rate': 0,
+          'opaque_config': {'imported': true},
+        },
+      );
+      await storage.mergeImportedSettings([imported115.toJson()]);
+      expect(storage.account(imported115.id)!.authorization, {
+        'access_token': 'imported-token',
+        'page_size': 500,
+        'limit_rate': 1,
+        'opaque_config': {'imported': true},
+      });
+
+      const custom115 = StorageAccount(
+        id: 'custom-115',
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Custom 115',
+        authorization: {
+          'access_token': 'custom-token',
+          'page_size': 300,
+          'limit_rate': 2,
+          'opaque_config': {'custom': true},
+        },
+      );
+      final custom = await storage.save(custom115);
+      expect(custom.authorization, custom115.authorization);
+      expect(saved.id, saved115.id);
+    },
+  );
+
+  test(
+    'legacy 115 Open migrates on safe use with latest native auth intact',
+    () async {
+      const id = 'legacy-115';
+      const local115 = StorageAccount(
+        id: id,
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Legacy 115',
+        oauthCallbackUrl: 'callback-preserved',
+        authorization: {
+          'access_token': 'local-token',
+          'page_size': 200,
+          'limit_rate': 1,
+          'opaque_config': {'old': true},
+        },
+        status: StorageAuthorizationStatus.unknown,
+        statusMessage: 'status-preserved',
+      );
+      const google = StorageAccount(
+        id: 'google-drive',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Google Drive',
+        authorization: {
+          'refresh_token': 'google-token',
+          'page_size': 200,
+          'limit_rate': 1,
+          'unrelated_config': {'keep': true},
+        },
+      );
+      const webdav = StorageAccount(
+        id: 'webdav-drive',
+        backend: StorageBackend.webdav,
+        driver: 'webdav',
+        name: 'WebDAV',
+        authorization: {'url': 'https://example.invalid/dav', 'user': 'alice'},
+      );
+      final latestNative115 = <String, dynamic>{
+        'access_token': 'native-refreshed-token',
+        'refresh_token': 'native-refresh-token',
+        'page_size': 200,
+        'limit_rate': 1,
+        'opaque_token': {'generation': 9, 'value': 'native-opaque'},
+        'driver_config': {'endpoint': 'native-endpoint', 'flag': true},
+      };
+      final rpc = _Open115DefaultsRpc({
+        id: latestNative115,
+        google.id: google.authorization,
+      });
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      appdata.settings[remoteStorageAccountsSetting] = [
+        local115.toJson(),
+        google.toJson(),
+        webdav.toJson(),
+      ];
+      appdata.settings['unrelatedPreference'] = {'keep': true};
+      final store = storage.storeFor(id);
+      addTearDown(() => storage.release(store));
+
+      expect(await store.list('/'), isEmpty);
+
+      expect(rpc.saved, hasLength(1));
+      expect(rpc.saved.single['id'], id);
+      expect(rpc.saved.single['driver'], '115 Open');
+      expect(rpc.saved.single['name'], local115.name);
+      expect(rpc.saved.single['addition'], {
+        ...latestNative115,
+        'page_size': 500,
+        'limit_rate': 1,
+      });
+      final migrated = storage.account(id)!;
+      expect(migrated.id, local115.id);
+      expect(migrated.driver, local115.driver);
+      expect(migrated.name, local115.name);
+      expect(migrated.oauthCallbackUrl, local115.oauthCallbackUrl);
+      expect(migrated.status, local115.status);
+      expect(migrated.statusMessage, local115.statusMessage);
+      expect(migrated.authorization, rpc.saved.single['addition']);
+      expect(storage.account(google.id)!.toJson(), google.toJson());
+      expect(storage.account(webdav.id)!.toJson(), webdav.toJson());
+      expect(appdata.settings['unrelatedPreference'], {'keep': true});
+
+      await store.list('/again');
+      expect(rpc.saved, hasLength(1));
+    },
+  );
+
+  test(
+    'pending 115 import wins over an in-flight first-use migration',
+    () async {
+      const id = 'racing-115';
+      const legacy = StorageAccount(
+        id: id,
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Racing 115',
+        authorization: {
+          'access_token': 'stable-access',
+          'refresh_token': 'stable-refresh',
+          'page_size': 200,
+          'limit_rate': 1,
+        },
+        status: StorageAuthorizationStatus.invalid,
+      );
+      const google = StorageAccount(
+        id: 'racing-google',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Google Drive',
+        authorization: {'refresh_token': 'google-stable'},
+      );
+      final native115 = <String, dynamic>{
+        ...legacy.authorization,
+        'opaque_token': 'native-legacy-opaque',
+        'driver_config': {'native': 'legacy'},
+      };
+      final replacement = legacy.copyWith(
+        status: StorageAuthorizationStatus.unknown,
+        clearStatusMessage: true,
+        authorization: {
+          'access_token': 'imported-access',
+          'refresh_token': 'imported-refresh',
+          'page_size': 500,
+          'limit_rate': 1,
+          'opaque_token': 'imported-opaque',
+          'driver_config': {'imported': 'authoritative'},
+        },
+      );
+      final rpc = _Open115DefaultsRpc({
+        id: native115,
+        google.id: google.authorization,
+      }, pauseAccountsOnCall: 2);
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      appdata.settings[remoteStorageAccountsSetting] = [
+        legacy.toJson(),
+        google.toJson(),
+      ];
+      final store = storage.storeFor(id);
+      addTearDown(() => storage.release(store));
+
+      final firstList = store.list('/first');
+      await rpc.pausedAccountsStarted.future;
+      await storage.mergeImportedSettings([replacement.toJson()]);
+      final joinedList = store.list('/joined');
+      await pumpEventQueue();
+      expect(rpc.listNativeSnapshots, isEmpty);
+
+      rpc.releasePausedAccounts.complete();
+      expect(await Future.wait([firstList, joinedList]), [isEmpty, isEmpty]);
+
+      expect(rpc.saved, hasLength(1));
+      expect(rpc.saved.single['id'], id);
+      expect(rpc.saved.single['addition'], replacement.authorization);
+      expect(rpc.listNativeSnapshots, hasLength(2));
+      expect(rpc.listNativeSnapshots, everyElement(replacement.authorization));
+      expect(storage.account(id)!.authorization, replacement.authorization);
+      expect(storage.account(id)!.id, id);
+      expect(storage.account(google.id)!.toJson(), google.toJson());
+      expect(appdata.settings.containsKey('pendingOpenListAccounts'), isFalse);
+    },
+  );
+
+  test(
+    'explicit 115 save cannot be overwritten by an older defaults write',
+    () async {
+      const id = 'saving-115';
+      const legacy = StorageAccount(
+        id: id,
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: 'Saving 115',
+        authorization: {
+          'access_token': 'legacy-access',
+          'refresh_token': 'legacy-refresh',
+          'page_size': 200,
+          'limit_rate': 1,
+        },
+      );
+      final native115 = {
+        ...legacy.authorization,
+        'opaque_token': 'native-legacy',
+        'driver_config': {'source': 'native'},
+      };
+      final replacement = legacy.copyWith(
+        authorization: {
+          'access_token': 'new-access',
+          'refresh_token': 'new-refresh',
+          'page_size': 500,
+          'limit_rate': 1,
+          'opaque_token': 'new-opaque',
+          'driver_config': {'source': 'explicit-save'},
+        },
+      );
+      final rpc = _Open115DefaultsRpc({
+        id: native115,
+      }, pauseSaveAccountOnCall: 1);
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      appdata.settings[remoteStorageAccountsSetting] = [legacy.toJson()];
+      final store = storage.storeFor(id);
+      addTearDown(() => storage.release(store));
+
+      final listing = store.list('/');
+      await rpc.pausedSaveStarted.future;
+      final saving = storage.save(replacement);
+      await pumpEventQueue();
+      expect(rpc.saved, hasLength(1));
+
+      rpc.releasePausedSave.complete();
+      await expectLater(
+        listing,
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (error) => error.code,
+            'code',
+            'cancelled',
+          ),
+        ),
+      );
+      await saving;
+
+      expect(storage.account(id)!.authorization, replacement.authorization);
+      expect(rpc.additions[id], replacement.authorization);
+      expect(rpc.saved, hasLength(2));
+      expect(rpc.saved.last['id'], id);
+      expect(rpc.saved.last['addition'], replacement.authorization);
+      expect(await store.list('/after-save'), isEmpty);
+      expect(rpc.listNativeSnapshots.last, replacement.authorization);
+    },
+  );
 
   test('限流跨用途与重启生效，并写入本机冷却时间', () async {
     final rpc = _RateLimitedRpc();
@@ -601,6 +894,76 @@ class _CachedDirectoryRpc implements OpenListRpcClient {
     }
     return {
       'data': {'entries': _cache[directory]},
+    };
+  }
+}
+
+class _Open115DefaultsRpc implements OpenListRpcClient {
+  _Open115DefaultsRpc(
+    Map<String, Map<String, dynamic>> initial, {
+    this.pauseAccountsOnCall,
+    this.pauseSaveAccountOnCall,
+  }) : additions = {
+         for (final entry in initial.entries)
+           entry.key: Map<String, dynamic>.from(entry.value),
+       };
+
+  final int? pauseAccountsOnCall;
+  final int? pauseSaveAccountOnCall;
+  final Map<String, Map<String, dynamic>> additions;
+  final calls = <String>[];
+  final saved = <Map<String, dynamic>>[];
+  final listNativeSnapshots = <Map<String, dynamic>>[];
+  final pausedAccountsStarted = Completer<void>();
+  final releasePausedAccounts = Completer<void>();
+  final pausedSaveStarted = Completer<void>();
+  final releasePausedSave = Completer<void>();
+  var _accountsCallCount = 0;
+  var _saveAccountCallCount = 0;
+
+  @override
+  Future<Map<String, dynamic>> invoke(
+    String method,
+    Map<String, dynamic> request,
+  ) async {
+    calls.add(method);
+    if (method == 'accounts') {
+      if (++_accountsCallCount == pauseAccountsOnCall) {
+        pausedAccountsStarted.complete();
+        await releasePausedAccounts.future;
+      }
+      return {
+        'data': {
+          'accounts': [
+            for (final entry in additions.entries)
+              {
+                'id': entry.key,
+                'addition': Map<String, dynamic>.from(entry.value),
+              },
+          ],
+        },
+      };
+    }
+    if (method == 'saveAccount') {
+      final value = Map<String, dynamic>.from(request);
+      saved.add(value);
+      if (++_saveAccountCallCount == pauseSaveAccountOnCall) {
+        pausedSaveStarted.complete();
+        await releasePausedSave.future;
+      }
+      additions[request['id'] as String] = Map<String, dynamic>.from(
+        request['addition'] as Map,
+      );
+    }
+    if (method == 'list') {
+      final id = request['accountId'] as String;
+      listNativeSnapshots.add(Map<String, dynamic>.from(additions[id] ?? {}));
+      return const {
+        'data': {'entries': []},
+      };
+    }
+    return const {
+      'data': {'ready': true},
     };
   }
 }
