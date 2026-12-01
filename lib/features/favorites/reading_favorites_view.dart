@@ -30,6 +30,9 @@ void _showReadingFolderSelector() {
   final folders = manager.folders;
   showDialog<void>(
     context: App.rootContext,
+    animationStyle: MediaQuery.disableAnimationsOf(App.rootContext)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (dialogContext) => SimpleDialog(
       title: Text("Select a folder".tl),
       children: [

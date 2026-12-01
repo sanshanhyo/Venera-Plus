@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
@@ -503,10 +504,14 @@ class _ExplorePageState extends State<ExplorePage>
 
       _recordActiveViewVisited();
     });
-    _sectionController.animateTo(
-      section.index.toDouble(),
-      curve: Curves.easeInOut,
-    );
+    if (AnimationPolicy.disabledOf(context)) {
+      _sectionController.value = section.index.toDouble();
+    } else {
+      _sectionController.animateTo(
+        section.index.toDouble(),
+        curve: Curves.easeInOut,
+      );
+    }
   }
 
   void _onContentHorizontalDragStart(DragStartDetails _) {
@@ -591,6 +596,9 @@ class _ExplorePageState extends State<ExplorePage>
   void didChangeDependencies() {
     naviPane = NaviPane.of(context);
     super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) {
+      _sectionController.value = currentSection.index.toDouble();
+    }
   }
 
   @override
@@ -605,6 +613,9 @@ class _ExplorePageState extends State<ExplorePage>
   void _showSourceSelector(BuildContext context) {
     showModalBottomSheet(
       context: context,
+      sheetAnimationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
@@ -692,6 +703,9 @@ class _ExplorePageState extends State<ExplorePage>
   void _showManageChoices(BuildContext context) {
     showDialog(
       context: context,
+      animationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (dialogContext) {
         return SimpleDialog(
           title: Text("Manage".tl),
@@ -829,6 +843,9 @@ class _ExplorePageState extends State<ExplorePage>
             : null;
 
         final manageMenu = PopupMenuButton<String>(
+          popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+              ? AnimationStyle.noAnimation
+              : null,
           icon: const Icon(Icons.more_vert),
           tooltip: "Manage".tl,
           onSelected: (action) {
@@ -1118,8 +1135,14 @@ class _ExplorePageState extends State<ExplorePage>
             right: 16,
             bottom: context.padding.bottom + 16,
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 150),
-              reverseDuration: const Duration(milliseconds: 150),
+              duration: AnimationPolicy.durationOf(
+                context,
+                const Duration(milliseconds: 150),
+              ),
+              reverseDuration: AnimationPolicy.durationOf(
+                context,
+                const Duration(milliseconds: 150),
+              ),
               child: showFB ? buildFAB() : const SizedBox(),
               transitionBuilder: (widget, animation) {
                 var tween = Tween<Offset>(
@@ -1167,6 +1190,7 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
   Object? get key => 'browse:${widget.source.key}';
 
   TabController? _tabController;
+  bool _animationsDisabled = false;
   List<ExplorePageData> _pages = const [];
 
   void _syncPagesAndController() {
@@ -1212,12 +1236,16 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
     }
 
     if (_pages.length > 1) {
-      if (_tabController == null || _tabController!.length != _pages.length) {
+      final duration = _animationsDisabled ? Duration.zero : kTabScrollDuration;
+      if (_tabController == null ||
+          _tabController!.length != _pages.length ||
+          _tabController!.animationDuration != duration) {
         _disposeTabController();
         _tabController = TabController(
           length: _pages.length,
           initialIndex: initialIndex,
           vsync: this,
+          animationDuration: duration,
         );
         _tabController!.addListener(_onTabChanged);
       } else if (_tabController!.index != initialIndex) {
@@ -1272,6 +1300,16 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
   void initState() {
     super.initState();
     _syncPagesAndController();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled = AnimationPolicy.disabledOf(context);
+    if (disabled != _animationsDisabled) {
+      _animationsDisabled = disabled;
+      _syncPagesAndController();
+    }
   }
 
   @override
@@ -1333,7 +1371,7 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
         Expanded(
           child: TabBarView(
             controller: _tabController,
-            physics: widget.sectionSwipeEnabled
+            physics: _animationsDisabled || widget.sectionSwipeEnabled
                 ? const NeverScrollableScrollPhysics()
                 : null,
             children: _pages

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
@@ -25,8 +26,9 @@ class ContentSourcesPage extends StatefulWidget {
 }
 
 class _ContentSourcesPageState extends State<ContentSourcesPage>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+    with TickerProviderStateMixin {
+  late TabController _tabController;
+  bool _animationsDisabled = false;
 
   @override
   void initState() {
@@ -48,6 +50,22 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
         }
       });
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled = AnimationPolicy.disabledOf(context);
+    if (disabled == _animationsDisabled) return;
+    _animationsDisabled = disabled;
+    final index = _tabController.index;
+    _tabController.dispose();
+    _tabController = TabController(
+      length: 2,
+      initialIndex: index,
+      vsync: this,
+      animationDuration: disabled ? Duration.zero : kTabScrollDuration,
+    );
   }
 
   @override
@@ -110,6 +128,9 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
           Expanded(
             child: TabBarView(
               controller: _tabController,
+              physics: _animationsDisabled
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
               children: const [
                 SmoothCustomScrollView(
                   key: PageStorageKey('content_sources_websites'),

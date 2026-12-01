@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/settings/reader.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/volume_navigation.dart';
 
@@ -88,6 +89,17 @@ void main() {
     );
     await settleVolumeNavigation(tester);
     expect(tester.takeException(), isNull);
+
+    final modeSwitch = tester.widget<SwitchSetting>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is SwitchSetting &&
+            widget.settingKey == 'eInkRefreshEnabled',
+        skipOffstage: false,
+      ),
+    );
+    expect(modeSwitch.title, 'Reduced refresh and volume key controls');
+    expect(modeSwitch.subtitle, isNull);
 
     final scrollController = tester
         .widget<CustomScrollView>(find.byType(CustomScrollView))

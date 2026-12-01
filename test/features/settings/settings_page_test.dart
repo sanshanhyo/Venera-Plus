@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/discovery/explore_page.dart';
@@ -401,6 +402,61 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Export App Data'), findsOneWidget);
       expect(find.text('Import App Data'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'E-Ink source tabs switch immediately and restore normal motion',
+    (tester) async {
+      _setupTestView(tester, const Size(390, 1000));
+      appdata.settings['language'] = 'en-US';
+      appdata.settings[remoteStorageAccountsSetting] = [];
+      appdata.settings[remoteLibrariesSetting] = [];
+      final disabled = ValueNotifier(false);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        disabled.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => AnimationPolicy(
+            listenable: disabled,
+            animationsDisabled: () => disabled.value,
+            child: child!,
+          ),
+          home: const ContentSourcesPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      TabBarView tabs() => tester.widget<TabBarView>(find.byType(TabBarView));
+      PageController pages() =>
+          tester.widget<PageView>(find.byType(PageView)).controller!;
+      expect(tabs().controller!.animationDuration, kTabScrollDuration);
+      await tester.ensureVisible(find.byType(Tab).at(1));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Tab).at(1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(pages().page, greaterThan(0));
+      expect(pages().page, lessThan(1));
+
+      disabled.value = true;
+      await tester.pump();
+      expect(tabs().controller!.index, 1);
+      expect(tabs().controller!.animationDuration, Duration.zero);
+      expect(pages().page, 1);
+      expect(pages().position.isScrollingNotifier.value, isFalse);
+      await tester.ensureVisible(find.byType(Tab).first);
+      await tester.tap(find.byType(Tab).first);
+      await tester.pump();
+      expect(pages().page, 0);
+      expect(pages().position.isScrollingNotifier.value, isFalse);
+
+      disabled.value = false;
+      await tester.pump();
+      expect(tabs().controller!.index, 0);
+      expect(tabs().controller!.animationDuration, kTabScrollDuration);
       expect(tester.takeException(), isNull);
     },
   );

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/discovery/discovery.dart';
@@ -272,8 +273,10 @@ void main() {
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
+        final disabled = ValueNotifier(false);
         addTearDown(() async {
           await tester.pumpWidget(const SizedBox.shrink());
+          disabled.dispose();
           await runWidgetIo(tester, () => appdata.writeImplicitData());
           manager.remove(dualKey);
           manager.remove(singleKey);
@@ -287,11 +290,15 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: const TextScaler.linear(1.5)),
-              child: child!,
+            builder: (context, child) => AnimationPolicy(
+              listenable: disabled,
+              animationsDisabled: () => disabled.value,
+              child: MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: const TextScaler.linear(1.5)),
+                child: child!,
+              ),
             ),
             home: NaviPane(
               paneItems: [
@@ -421,6 +428,59 @@ void main() {
           expect(sourceRect.right + 8, lessThanOrEqualTo(menuRect.left + 1));
           expect(contentRect.right - menuRect.right, closeTo(12, 1));
         }
+
+        disabled.value = true;
+        await tester.pump();
+        await tester.tap(sourceSelector);
+        await tester.pump();
+        final dualSource = find.widgetWithText(
+          ListTile,
+          'A Long Comic Source Name That Needs Room',
+        );
+        expect(
+          ModalRoute.of(tester.element(dualSource))!.transitionDuration,
+          Duration.zero,
+        );
+        await tester.tap(dualSource);
+        await tester.pump();
+        final tabs = tester.widget<TabBarView>(find.byType(TabBarView));
+        expect(tabs.controller!.index, 1);
+        expect(tabs.controller!.animationDuration, Duration.zero);
+        await tester.tap(find.text('Categories'));
+        await tester.pump();
+        expect(
+          tester
+              .widget<FractionalTranslation>(
+                find.byKey(const ValueKey('offstage_categories_$dualKey')),
+              )
+              .translation,
+          Offset.zero,
+        );
+        await tester.tap(find.text('Browse'));
+        await tester.pump();
+        expect(
+          tester
+              .widget<FractionalTranslation>(
+                find.byKey(const ValueKey('offstage_browse_$dualKey')),
+              )
+              .translation,
+          Offset.zero,
+        );
+        expect(
+          tester
+              .widget<PopupMenuButton<String>>(menuSelector)
+              .popUpAnimationStyle,
+          AnimationStyle.noAnimation,
+        );
+        disabled.value = false;
+        await tester.pump();
+        expect(
+          tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller!
+              .animationDuration,
+          kTabScrollDuration,
+        );
         expect(tester.takeException(), isNull);
       },
     );

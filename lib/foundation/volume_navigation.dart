@@ -16,13 +16,22 @@ class VolumePageScope extends StatefulWidget {
     required this.onPrevious,
     required this.onNext,
     required this.child,
-  });
+  }) : _fallback = false;
+
+  const VolumePageScope._fallback({
+    required this.enabled,
+    required this.onPrevious,
+    required this.onNext,
+    required this.child,
+  }) : active = true,
+       _fallback = true;
 
   final bool enabled;
   final bool active;
   final VoidCallback onPrevious;
   final VoidCallback onNext;
   final Widget child;
+  final bool _fallback;
 
   /// Allows widget tests to install a simulated Android platform channel.
   /// Native availability normally follows the running OS, not Theme.platform.
@@ -52,13 +61,15 @@ class _VolumePageScopeState extends State<VolumePageScope> {
   ValueListenable<TickerModeData>? _tickerMode;
   bool _attached = true;
 
-  bool get canHandle =>
+  bool get canHandle => canCapture && _routes.every((route) => route.isCurrent);
+
+  bool get canCapture =>
       mounted &&
       _attached &&
       widget.enabled &&
       widget.active &&
       (_tickerMode?.value.enabled ?? false) &&
-      _routes.every((route) => route.isCurrent);
+      _routes.every((route) => route.isActive);
 
   @override
   void initState() {
@@ -128,6 +139,94 @@ class _VolumePageScopeState extends State<VolumePageScope> {
   }
 }
 
+/// Keeps E-Ink volume input inside the app, including dialogs and pages without
+/// a scrolling target. Dedicated reader and cloud pagers always take priority.
+class VolumeKeyScrollScope extends StatelessWidget {
+  const VolumeKeyScrollScope({
+    super.key,
+    required this.enabled,
+    required this.child,
+  });
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => VolumePageScope._fallback(
+    enabled: enabled,
+    onPrevious: () => _scroll(context, false),
+    onNext: () => _scroll(context, true),
+    child: child,
+  );
+
+  void _scroll(BuildContext context, bool forward) {
+    // A comic-scoped policy may sit below the Navigator. Search its overlay too,
+    // so an open dialog scrolls instead of the reader underneath it.
+    final root =
+        Navigator.maybeOf(context, rootNavigator: true)?.context ?? context;
+    final screen = Offset.zero & MediaQuery.sizeOf(context);
+    ScrollableState? target;
+    var largestArea = 0.0;
+
+    void visit(Element element) {
+      final widget = element.widget;
+      if ((widget is Offstage && widget.offstage) ||
+          (widget is TickerMode && !widget.enabled) ||
+          (widget is IgnorePointer && widget.ignoring) ||
+          (widget is AbsorbPointer && widget.absorbing) ||
+          (widget is VolumePageScope && !widget._fallback)) {
+        return;
+      }
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final scrollable = element.state as ScrollableState;
+        final position = scrollable.position;
+        if (axisDirectionToAxis(position.axisDirection) == Axis.vertical &&
+            position.hasViewportDimension &&
+            position.hasContentDimensions &&
+            position.viewportDimension > 0 &&
+            position.maxScrollExtent > position.minScrollExtent &&
+            _isCurrentRoute(element)) {
+          final box = element.findRenderObject();
+          if (box is RenderBox && box.attached && box.hasSize) {
+            final bounds = (box.localToGlobal(Offset.zero) & box.size)
+                .intersect(screen);
+            final area = bounds.width * bounds.height;
+            if (!bounds.isEmpty && area >= largestArea) {
+              largestArea = area;
+              target = scrollable;
+            }
+          }
+        }
+      }
+      element.visitChildElements(visit);
+    }
+
+    root.visitChildElements(visit);
+    final position = target?.position;
+    if (position == null) return;
+    final direction = position.axisDirection == AxisDirection.up ? -1 : 1;
+    // pointerScroll also coordinates NestedScrollView's header and inner list,
+    // and clamps instantly at either edge without a scroll animation.
+    position.pointerScroll(
+      position.viewportDimension * 0.9 * (forward ? direction : -direction),
+    );
+  }
+
+  bool _isCurrentRoute(BuildContext context) {
+    if (ModalRoute.of(context)?.isCurrent == false) return false;
+    var current = true;
+    context.visitAncestorElements((element) {
+      if (element.widget is Navigator &&
+          ModalRoute.of(element)?.isCurrent == false) {
+        current = false;
+        return false;
+      }
+      return true;
+    });
+    return current;
+  }
+}
+
 /// Install once on each Navigator that can cover a volume-controlled page.
 class VolumeNavigationObserver extends NavigatorObserver {
   @override
@@ -152,6 +251,10 @@ class _VolumeNavigation with WidgetsBindingObserver {
 
   bool get _supported => VolumePageScope.platformSupported;
 
+  bool get _foreground =>
+      _supported &&
+      (_lifecycle == null || _lifecycle == AppLifecycleState.resumed);
+
   bool get _editing {
     final context = FocusManager.instance.primaryFocus?.context;
     return context != null &&
@@ -161,15 +264,33 @@ class _VolumeNavigation with WidgetsBindingObserver {
   }
 
   _VolumePageScopeState? get _owner {
-    if (!_supported ||
-        (_lifecycle != null && _lifecycle != AppLifecycleState.resumed) ||
-        _editing) {
+    if (!_foreground || _editing) {
       return null;
     }
     for (final scope in _scopes.reversed) {
-      if (scope.canHandle) return scope;
+      if (!scope.widget._fallback && scope.canHandle) return scope;
     }
     return null;
+  }
+
+  _VolumePageScopeState? get _capture {
+    if (!_foreground) return null;
+    for (final scope in _scopes.reversed) {
+      if (scope.widget._fallback && scope.canCapture) return scope;
+    }
+    return null;
+  }
+
+  void _dispatch(bool forward) {
+    // E-Ink input still consumes the native keys while editing, but must not
+    // scroll the form or operate a reader behind the keyboard.
+    if (_editing) return;
+    final target = _owner ?? _capture;
+    if (forward) {
+      target?.widget.onNext();
+    } else {
+      target?.widget.onPrevious();
+    }
   }
 
   void add(_VolumePageScopeState scope) {
@@ -213,12 +334,12 @@ class _VolumeNavigation with WidgetsBindingObserver {
     _syncing = true;
     try {
       while (true) {
-        final needed = _owner != null;
+        final needed = _owner != null || _capture != null;
         if (needed == (_listener != null)) return;
         if (needed) {
           _listener = VolumeListener(
-            onUp: () => _owner?.widget.onPrevious(),
-            onDown: () => _owner?.widget.onNext(),
+            onUp: () => _dispatch(false),
+            onDown: () => _dispatch(true),
           )..listen();
         } else {
           final previous = _listener;

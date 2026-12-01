@@ -234,12 +234,14 @@ class LocalComic with HistoryMixin implements Comic {
         tags: tags,
       ),
       animationsDisabled: () =>
+          appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+              true ||
           appdata.settings.getReaderSetting(
-            id,
-            comicType.sourceKey,
-            'eInkRefreshEnabled',
-          ) ==
-          true,
+                id,
+                comicType.sourceKey,
+                'eInkRefreshEnabled',
+              ) ==
+              true,
     );
   }
 

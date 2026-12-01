@@ -32,12 +32,14 @@ Future<void> openComic(
     await context.to(
       () => ReaderWithLoading(id: comic.id, sourceKey: comic.sourceKey),
       animationsDisabled: () =>
+          appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+              true ||
           appdata.settings.getReaderSetting(
-            comic.id,
-            comic.sourceKey,
-            'eInkRefreshEnabled',
-          ) ==
-          true,
+                comic.id,
+                comic.sourceKey,
+                'eInkRefreshEnabled',
+              ) ==
+              true,
     );
   } else {
     await context.to(

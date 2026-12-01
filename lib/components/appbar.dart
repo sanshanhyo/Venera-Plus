@@ -6,6 +6,7 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'effects.dart';
+import 'animation_policy.dart';
 import 'gesture.dart';
 import 'scroll.dart';
 
@@ -290,6 +291,7 @@ class AppTabBar extends StatefulWidget {
 
 class _AppTabBarState extends State<AppTabBar> {
   late TabController _controller;
+  bool _controllerAttached = false;
 
   late List<GlobalKey> keys;
 
@@ -315,6 +317,10 @@ class _AppTabBarState extends State<AppTabBar> {
 
   @override
   void dispose() {
+    if (_controllerAttached) {
+      _controller.animation?.removeListener(onTabChanged);
+    }
+    scrollController.dispose();
     super.dispose();
   }
 
@@ -322,7 +328,7 @@ class _AppTabBarState extends State<AppTabBar> {
 
   @override
   void didChangeDependencies() {
-    _controller = widget.controller ?? DefaultTabController.of(context);
+    _updateController();
     initPainter();
     super.didChangeDependencies();
     var prevIndex = bucket.readState(context) as int?;
@@ -332,17 +338,24 @@ class _AppTabBarState extends State<AppTabBar> {
         prevIndex < widget.tabs.length) {
       _controller.index = prevIndex;
     }
-    _controller.animation!.addListener(onTabChanged);
   }
 
   @override
   void didUpdateWidget(covariant AppTabBar oldWidget) {
     if (widget.controller != oldWidget.controller) {
-      _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
+      _updateController();
       initPainter();
     }
     super.didUpdateWidget(oldWidget);
+  }
+
+  void _updateController() {
+    if (_controllerAttached) {
+      _controller.animation?.removeListener(onTabChanged);
+    }
+    _controller = widget.controller ?? DefaultTabController.of(context);
+    _controller.animation!.addListener(onTabChanged);
+    _controllerAttached = true;
   }
 
   void initPainter() {
@@ -425,6 +438,7 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   void updateScrollOffset(int i) {
+    if (!scrollController.hasClients || i + 1 >= offsets.length) return;
     // try to scroll to center the tab
     final RenderBox tabBarBox =
         tabBarKey.currentContext!.findRenderObject() as RenderBox;
@@ -441,15 +455,22 @@ class _AppTabBarState extends State<AppTabBar> {
       0.0,
       scrollController.position.maxScrollExtent,
     );
-    scrollController.animateTo(
-      scrollOffset,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeInOut,
-    );
+    if (AnimationPolicy.disabledOf(context)) {
+      scrollController.jumpTo(scrollOffset);
+    } else {
+      scrollController.animateTo(
+        scrollOffset,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeInOut,
+      );
+    }
   }
 
   void onTabClicked(int i) {
-    _controller.animateTo(i);
+    _controller.animateTo(
+      i,
+      duration: AnimationPolicy.disabledOf(context) ? Duration.zero : null,
+    );
   }
 
   Widget buildTab(int i) {

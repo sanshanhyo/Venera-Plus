@@ -1,5 +1,6 @@
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
@@ -42,12 +43,15 @@ class _ReaderWithLoadingState
       child: CircularProgressIndicator(
         strokeWidth: 2,
         value:
-            appdata.settings.getReaderSetting(
-                  widget.id,
-                  widget.sourceKey,
-                  'eInkRefreshEnabled',
-                ) ==
-                true
+            AnimationPolicy.disabledOf(context) ||
+                appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+                    true ||
+                appdata.settings.getReaderSetting(
+                      widget.id,
+                      widget.sourceKey,
+                      'eInkRefreshEnabled',
+                    ) ==
+                    true
             ? 0.5
             : null,
       ),

@@ -21,6 +21,10 @@ void main() {
       final grayscale = eInkTheme(original);
 
       expect(grayscale.brightness, brightness);
+      expect(
+        grayscale.segmentedButtonTheme.style?.animationDuration,
+        Duration.zero,
+      );
       expect(_isNeutral(original.colorScheme.primary), isFalse);
       for (final pair in <(Color, Color)>[
         (original.colorScheme.primary, grayscale.colorScheme.primary),

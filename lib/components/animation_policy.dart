@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/eink_theme.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 
-/// Keeps a reader's motion preference active in captured popup themes.
+/// Keeps E-Ink motion and volume input active in captured popup themes.
 class AnimationPolicy extends InheritedTheme {
   AnimationPolicy({
     super.key,
@@ -44,7 +45,10 @@ class AnimationPolicy extends InheritedTheme {
                                    hoverColor: Colors.transparent,
                                  )
                          : theme,
-                     child: content,
+                     child: VolumeKeyScrollScope(
+                       enabled: disabled,
+                       child: content,
+                     ),
                    ),
                  ),
                ),

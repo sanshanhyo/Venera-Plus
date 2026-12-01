@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/animation_policy.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
@@ -90,8 +91,9 @@ class LibraryPage extends StatefulWidget {
 }
 
 class LibraryPageState extends State<LibraryPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late TabController _tabController;
+  bool _animationsDisabled = false;
   late LibrarySection _currentSection;
 
   static const _sections = [
@@ -142,6 +144,23 @@ class LibraryPageState extends State<LibraryPage>
       appdata.implicitData['librarySection'] = newSection.name;
       appdata.writeImplicitData();
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disabled = AnimationPolicy.disabledOf(context);
+    if (disabled == _animationsDisabled) return;
+    _animationsDisabled = disabled;
+    final index = _tabController.index;
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    _tabController = TabController(
+      length: _sections.length,
+      initialIndex: index,
+      vsync: this,
+      animationDuration: disabled ? Duration.zero : kTabScrollDuration,
+    )..addListener(_onTabChanged);
   }
 
   void selectSection(LibrarySection section) {
@@ -240,6 +259,9 @@ class LibraryPageState extends State<LibraryPage>
           final nestedController = PrimaryScrollController.of(context);
           return TabBarView(
             controller: _tabController,
+            physics: _animationsDisabled
+                ? const NeverScrollableScrollPhysics()
+                : null,
             children: [
               for (final section in _sections)
                 PrimaryScrollController.none(

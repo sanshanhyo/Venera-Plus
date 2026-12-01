@@ -547,10 +547,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           },
         ).toSliver(),
         SwitchSetting(
-          title: "E-Ink display refresh".tl,
-          subtitle:
-              "Disable reader animations. Use volume keys to turn or scroll pages on Android, and touch, mouse or keyboard controls on other platforms. Screen refresh flashes apply to Gallery modes."
-                  .tl,
+          title: "Reduced refresh and volume key controls".tl,
           settingKey: "eInkRefreshEnabled",
           onChanged: () {
             setState(() {});

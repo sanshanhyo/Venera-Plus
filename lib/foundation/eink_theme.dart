@@ -88,6 +88,11 @@ ThemeData eInkTheme(ThemeData theme) {
     textTheme: _grayTextTheme(theme.textTheme),
     primaryTextTheme: _grayTextTheme(theme.primaryTextTheme),
     buttonTheme: theme.buttonTheme.copyWith(colorScheme: colors),
+    segmentedButtonTheme: theme.segmentedButtonTheme.copyWith(
+      style: (theme.segmentedButtonTheme.style ?? const ButtonStyle()).copyWith(
+        animationDuration: Duration.zero,
+      ),
+    ),
     dialogTheme: theme.dialogTheme.copyWith(
       backgroundColor: colors.surface.withValues(alpha: 1),
       barrierColor: Colors.transparent,
