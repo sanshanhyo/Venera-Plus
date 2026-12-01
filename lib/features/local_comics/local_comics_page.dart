@@ -635,12 +635,6 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                     : null,
                 comics: comics,
                 selections: selectedComics,
-                onLongPressed: (c, heroID) {
-                  setState(() {
-                    multiSelectMode = true;
-                    selectedComics[c as LocalComic] = true;
-                  });
-                },
                 onTap: (c, heroID) {
                   if (multiSelectMode) {
                     setState(() {
@@ -665,6 +659,16 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                 menuBuilder: (comic) {
                   final c = comic as LocalComic;
                   return [
+                    MenuEntry(
+                      icon: Icons.check,
+                      text: 'Select'.tl,
+                      onClick: () {
+                        setState(() {
+                          multiSelectMode = true;
+                          selectedComics[c] = true;
+                        });
+                      },
+                    ),
                     if (c.isIncomplete)
                       MenuEntry(
                         icon: Icons.download_outlined,
@@ -688,12 +692,6 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                             context.showMessage(message: error.toString());
                           }
                         },
-                      ),
-                    if (supportsMetadataCompletion(c.sourceKey))
-                      MenuEntry(
-                        icon: Icons.auto_fix_high_outlined,
-                        text: 'Complete information'.tl,
-                        onClick: () => completeInformation(c),
                       ),
                     MenuEntry(
                       icon: Icons.menu_book_outlined,

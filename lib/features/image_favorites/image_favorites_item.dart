@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +8,7 @@ import 'package:venera_plus/components/image.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/image_favorites/image_favorites_gallery_page.dart';
 import 'package:venera_plus/features/image_favorites/image_favorites_photo_view.dart';
@@ -15,6 +18,7 @@ import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 class ImageFavoritesItem extends StatefulWidget {
   const ImageFavoritesItem({
@@ -36,6 +40,18 @@ class ImageFavoritesItem extends StatefulWidget {
 
 class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
   late final imageFavorites = widget.imageFavoritesComic.images.toList();
+
+  Comic _comic(ImageFavoritesComic comic) => Comic(
+    comic.title,
+    '',
+    comic.id,
+    comic.subTitle,
+    comic.tags,
+    '',
+    comic.sourceKey,
+    comic.maxPage,
+    null,
+  );
 
   void goComicInfo(ImageFavoritesComic comic) {
     if (comic.sourceKey == 'local') {
@@ -90,6 +106,7 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
 
   void showMenu(Offset location, BuildContext context) {
     showMenuX(App.rootContext, location, [
+      ...comicEntryMenuOptions(context, _comic(widget.imageFavoritesComic)),
       if (widget.imageFavoritesComic.sourceKey != 'local')
         MenuEntry(
           icon: Icons.chrome_reader_mode_outlined,
@@ -154,8 +171,17 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
               widget.addSelected(ele);
             }
           } else {
-            // 单击跳转漫画详情
-            goComicInfo(widget.imageFavoritesComic);
+            final comic = widget.imageFavoritesComic;
+            if (comic.sourceKey == 'local') {
+              goComicInfo(comic);
+            } else {
+              unawaited(
+                openComicFromEntry(
+                  App.mainNavigatorKey?.currentContext ?? context,
+                  _comic(comic),
+                ),
+              );
+            }
           }
         },
         child: Column(

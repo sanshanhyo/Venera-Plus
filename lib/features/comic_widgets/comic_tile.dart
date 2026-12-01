@@ -33,6 +33,8 @@ typedef ComicTileStateResolver = ComicTileState Function(Comic comic);
 typedef ComicTileIdentityResolver = Object Function(Comic comic);
 typedef ComicDetailsHandler =
     void Function(BuildContext context, Comic comic, int? heroID);
+typedef ComicEntryMenuBuilder =
+    List<MenuEntry> Function(BuildContext context, Comic comic);
 typedef ComicTileImageProviderResolver = ImageProvider? Function(Comic comic);
 typedef ComicWidgetListenerRegistrar = void Function(VoidCallback listener);
 typedef ComicFavoriteDisplayStateResolver =
@@ -68,6 +70,8 @@ class ComicFavoriteDisplayState {
 
 ComicPageBuilder? _comicPageBuilder;
 ComicDetailsHandler? _comicDetailsHandler;
+ComicDetailsHandler? _comicEntryHandler;
+ComicEntryMenuBuilder? _comicEntryMenuBuilder;
 ComicTileIdentityResolver? _comicTileIdentityResolver;
 
 Object comicWidgetIdentity(Comic comic) =>
@@ -83,6 +87,8 @@ ComicFavoriteDisplayStateResolver? _comicFavoriteDisplayStateResolver;
 void configureComicWidgets({
   ComicPageBuilder? comicPageBuilder,
   ComicDetailsHandler? openDetails,
+  ComicDetailsHandler? openEntry,
+  ComicEntryMenuBuilder? entryMenuBuilder,
   ComicTileIdentityResolver? identityResolver,
   AddComicFavoriteHandler? addFavorite,
   ComicTileStateResolver? tileStateResolver,
@@ -93,6 +99,8 @@ void configureComicWidgets({
 }) {
   _comicPageBuilder = comicPageBuilder;
   _comicDetailsHandler = openDetails;
+  _comicEntryHandler = openEntry;
+  _comicEntryMenuBuilder = entryMenuBuilder;
   _comicTileIdentityResolver = identityResolver;
   _addComicFavoriteHandler = addFavorite;
   _comicTileStateResolver = tileStateResolver;
@@ -100,6 +108,25 @@ void configureComicWidgets({
   _addComicWidgetStateListener = addStateListener;
   _removeComicWidgetStateListener = removeStateListener;
   _comicFavoriteDisplayStateResolver = favoriteDisplayStateResolver;
+}
+
+List<MenuEntry> comicEntryMenuOptions(BuildContext context, Comic comic) =>
+    _comicEntryMenuBuilder?.call(context, comic) ?? const [];
+
+void _openComicEntry(BuildContext context, Comic comic, int? heroID) {
+  final handler = _comicEntryHandler ?? _comicDetailsHandler;
+  if (handler != null) {
+    handler(context, comic, heroID);
+    return;
+  }
+  _openComicPage(
+    context: context,
+    id: comic.id,
+    sourceKey: comic.sourceKey,
+    cover: comic.cover,
+    title: comic.title,
+    heroID: heroID,
+  );
 }
 
 void addComicWidgetStateListener(VoidCallback listener) {
@@ -220,7 +247,7 @@ class ComicTile extends StatelessWidget {
       onTap!();
       return;
     }
-    _openDetails(context);
+    _openComicEntry(context, comic, heroID);
   }
 
   void _openDetails([BuildContext? context]) {
@@ -240,7 +267,7 @@ class ComicTile extends StatelessWidget {
     );
   }
 
-  void _onLongPressed(context) {
+  void _onLongPressed(BuildContext context) {
     if (onLongPressed != null) {
       onLongPressed!();
       return;
@@ -263,6 +290,7 @@ class ComicTile extends StatelessWidget {
 
   void showMenu(Offset location, BuildContext context) {
     showMenuX(App.rootContext, location, [
+      ...comicEntryMenuOptions(context, comic),
       MenuEntry(
         icon: Icons.chrome_reader_mode_outlined,
         text: 'Details'.tl,
@@ -1108,18 +1136,13 @@ class SimpleComicTile extends StatelessWidget {
 
     child = AnimatedTapRegion(
       borderRadius: 8,
-      onTap:
-          onTap ??
-          () {
-            _openComicPage(
-              context: context,
-              id: comic.id,
-              sourceKey: comic.sourceKey,
-              cover: comic.cover,
-              title: comic.title,
-              heroID: heroID,
-            );
-          },
+      onTap: onTap ?? () => _openComicEntry(context, comic, heroID),
+      child: child,
+    );
+    final menu = ComicTile(comic: comic, heroID: heroID);
+    child = GestureDetector(
+      onLongPress: () => menu.onLongPress(context),
+      onSecondaryTapDown: (details) => menu.onSecondaryTap(details, context),
       child: child,
     );
 

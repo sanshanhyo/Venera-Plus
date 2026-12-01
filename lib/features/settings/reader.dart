@@ -289,6 +289,10 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           icon: Icons.touch_app_outlined,
         ),
         SwitchSetting(
+          title: 'Directly open comics'.tl,
+          settingKey: 'directOpenComic',
+        ).toSliver(),
+        SwitchSetting(
           title: "Tap to turn Pages".tl,
           settingKey: "enableTapToTurnPages",
           onChanged: () {

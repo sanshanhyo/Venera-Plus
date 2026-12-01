@@ -1209,6 +1209,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   text: "Select".tl,
                   onClick: () => _toggleSelection(group),
                 ),
+                if (multiSelectMode)
+                  MenuEntry(
+                    icon: Icons.select_all,
+                    text: 'Select range'.tl,
+                    onClick: () => _selectRange(group),
+                  ),
                 MenuEntry(
                   icon: Icons.download,
                   text: "Download".tl,
@@ -1241,14 +1247,16 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
               if (multiSelectMode) {
                 _toggleSelection(group);
               } else {
-                _openComic(
-                  group,
-                  read: appdata.settings["onClickFavorite"] != "viewDetail",
-                  heroID: heroID,
+                unawaited(
+                  openComicFromEntry(
+                    App.mainNavigatorKey?.currentContext ?? context,
+                    group,
+                    read: appdata.settings['onClickFavorite'] != 'viewDetail',
+                    heroID: heroID,
+                  ),
                 );
               }
             },
-            onLongPressed: (c, heroID) => _selectRange(c as FavoriteItem),
           ),
         ],
       ],

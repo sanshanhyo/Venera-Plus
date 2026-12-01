@@ -7,6 +7,8 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/translations.dart';
 
 class ReaderWithLoading extends StatefulWidget {
   const ReaderWithLoading({
@@ -16,6 +18,7 @@ class ReaderWithLoading extends StatefulWidget {
     this.initialEp,
     this.initialPage,
     this.initialNavigationSource = ReadingNavigationSource.restore,
+    this.detailsBuilder,
   });
 
   final String id;
@@ -28,12 +31,47 @@ class ReaderWithLoading extends StatefulWidget {
 
   final ReadingNavigationSource initialNavigationSource;
 
+  /// Provides an escape when an ordinary card opens the reader directly but
+  /// its saved progress or reading information cannot be loaded.
+  final WidgetBuilder? detailsBuilder;
+
   @override
   State<ReaderWithLoading> createState() => _ReaderWithLoadingState();
 }
 
 class _ReaderWithLoadingState
     extends LoadingState<ReaderWithLoading, ReaderProps> {
+  @override
+  Future<Res<ReaderProps>> loadDataWithRetry() async {
+    try {
+      return await super.loadDataWithRetry();
+    } catch (error) {
+      if (widget.detailsBuilder == null) rethrow;
+      return Res.error(error.toString());
+    }
+  }
+
+  @override
+  Widget buildError() {
+    final builder = widget.detailsBuilder;
+    if (builder == null) return super.buildError();
+    return Material(
+      child: Column(
+        children: [
+          Expanded(child: super.buildError()),
+          SafeArea(
+            top: false,
+            child: TextButton.icon(
+              icon: const Icon(Icons.info_outline),
+              label: Text('Details'.tl),
+              onPressed: () => context.toReplacement(() => builder(context)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget buildContent(BuildContext context, ReaderProps data) {
     final hasExplicitTarget =

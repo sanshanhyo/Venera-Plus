@@ -839,6 +839,7 @@ class Settings with ChangeNotifier {
     'readerScreenPicNumberForLandscape': 1, // 1 - 5
     'readerScreenPicNumberForPortrait': 1, // 1 - 5
     'enableTapToTurnPages': true,
+    'directOpenComic': false,
     'reverseTapToTurnPages': false,
     'oneHandedMode': false,
     'enablePageAnimation': true,

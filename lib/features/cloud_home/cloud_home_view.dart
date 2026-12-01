@@ -2,13 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:venera_plus/features/comic_details/comic_details.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/appdata.dart';
-import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/volume_navigation.dart';
+import 'package:venera_plus/components/menu.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 import 'cloud_home_controller.dart';
 import 'cloud_home_settings_view.dart';
@@ -178,14 +180,37 @@ class _CloudHomeViewState extends State<CloudHomeView> {
       widget.onOpenComic!(item, comicId);
       return;
     }
-    context.to(
-      () => ComicPage(
-        id: comicId,
-        sourceKey: _controller.sourceKey,
-        title: _title(item),
-        cover: item.cover,
+    unawaited(openComicFromEntry(context, _comic(item)));
+  }
+
+  Comic _comic(CloudHomeItem item) => Comic(
+    _title(item),
+    item.cover ?? '',
+    _controller.comicIdFor(item.path),
+    null,
+    null,
+    '',
+    _controller.sourceKey,
+    null,
+    null,
+  );
+
+  void _showComicOptions(CloudHomeItem item, Offset location) {
+    final comic = _comic(item);
+    showMenuX(context, location, [
+      ...comicEntryMenuOptions(context, comic),
+      MenuEntry(
+        icon: Icons.info_outline,
+        text: 'Details'.tl,
+        onClick: () => unawaited(openComic(context, comic, read: false)),
       ),
-    );
+      if (item.isDirectory)
+        MenuEntry(
+          icon: Icons.folder_outlined,
+          text: 'Folder recognition'.tl,
+          onClick: () => unawaited(_showDirectoryOptions(item)),
+        ),
+    ]);
   }
 
   Future<void> _setOverride(
@@ -609,6 +634,7 @@ class _CloudHomeViewState extends State<CloudHomeView> {
   };
 
   Widget _entry(CloudHomeItem item, {required bool compact}) {
+    var pressLocation = Offset.zero;
     final canOpen = item.isReadable || item.kind == CloudHomeItemKind.directory;
     final icon = switch (item.kind) {
       CloudHomeItemKind.directory => Icons.folder_outlined,
@@ -625,8 +651,11 @@ class _CloudHomeViewState extends State<CloudHomeView> {
         key: ValueKey('cloud-entry-${item.path}'),
         color: Colors.transparent,
         child: InkWell(
+          onTapDown: (details) => pressLocation = details.globalPosition,
           onTap: canOpen ? () => _openItem(item) : null,
-          onLongPress: item.isDirectory
+          onLongPress: item.isReadable
+              ? () => _showComicOptions(item, pressLocation)
+              : item.isDirectory
               ? () => _showDirectoryOptions(item)
               : null,
           child: LayoutBuilder(

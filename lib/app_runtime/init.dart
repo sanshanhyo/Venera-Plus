@@ -36,6 +36,7 @@ import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/routing/app_links.dart';
 import 'package:venera_plus/routing/comic_navigation.dart';
+import 'package:venera_plus/routing/comic_entry_actions.dart';
 import 'package:venera_plus/routing/handle_text_share.dart';
 import 'package:venera_plus/foundation/opencc.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -359,6 +360,10 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
     openDetails: (context, comic, heroID) {
       unawaited(openComic(context, comic, read: false, heroID: heroID));
     },
+    openEntry: (context, comic, heroID) {
+      unawaited(openComicFromEntry(context, comic, heroID: heroID));
+    },
+    entryMenuBuilder: buildComicEntryActions,
     addFavorite: addFavorite,
     tileStateResolver: _resolveComicTileState,
     tileImageProviderResolver: _resolveComicTileImageProvider,

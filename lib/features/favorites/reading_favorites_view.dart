@@ -17,6 +17,7 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 const _asyncDataFetchLimit = 500;
 Future<void> _createReadingFolder(LocalFavoritesManager manager) async {
@@ -277,21 +278,14 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
   }
 
   void _onComicTap(Comic c, int heroID) {
-    if (appdata.settings["onClickFavorite"] == "viewDetail") {
-      App.mainNavigatorKey?.currentContext?.to(
-        () => ComicPage(
-          id: c.id,
-          sourceKey: c.sourceKey,
-          cover: c.cover,
-          title: c.title,
-          heroID: heroID,
-        ),
-      );
-    } else {
-      App.mainNavigatorKey?.currentContext?.to(
-        () => ReaderWithLoading(id: c.id, sourceKey: c.sourceKey),
-      );
-    }
+    unawaited(
+      openComicFromEntry(
+        App.mainNavigatorKey?.currentContext ?? context,
+        c,
+        read: appdata.settings['onClickFavorite'] != 'viewDetail',
+        heroID: heroID,
+      ),
+    );
   }
 
   List<MenuEntry> _buildMenu(Comic c) {

@@ -196,9 +196,14 @@ void main() {
     expect(notice.comics(), [reading, unread, blocked]);
     expect(history.lookups, 4);
 
-    _grid(tester).onLongPressed!(reading, 0);
+    // Long-press now opens the actions menu; selection and range selection
+    // remain available there rather than taking over the gesture.
+    expect(_grid(tester).onLongPressed, isNull);
+    _select(tester, reading);
     await tester.pump();
-    _grid(tester).onLongPressed!(unread, 0);
+    _grid(tester).menuBuilder!(unread)
+        .firstWhere((entry) => entry.text == 'Select range')
+        .onClick();
     await tester.pump();
     expect(_grid(tester).selections!.keys, [reading, unread]);
     expect(history.lookups, 4);
